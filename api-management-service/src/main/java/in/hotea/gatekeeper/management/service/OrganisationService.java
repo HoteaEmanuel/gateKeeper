@@ -3,6 +3,7 @@ package in.hotea.gatekeeper.management.service;
 import in.hotea.gatekeeper.management.dto.requestDTO.OrganisationRequest;
 import in.hotea.gatekeeper.management.dto.responseDTO.OrganisationResponse;
 import in.hotea.gatekeeper.management.dto.requestDTO.OrganisationStatusRequest;
+import in.hotea.gatekeeper.management.dto.requestDTO.TenantOrganisationUpdateRequest;
 import in.hotea.gatekeeper.management.entity.Organisation;
 import in.hotea.gatekeeper.management.entity.OrganisationStatus;
 import in.hotea.gatekeeper.management.repository.OrganisationRepository;
@@ -20,6 +21,7 @@ import java.util.List;
 public class OrganisationService {
 
     private final OrganisationRepository organisationRepository;
+    private final TenantContext tenantService;
 
 
     @Transactional
@@ -57,6 +59,7 @@ public class OrganisationService {
 
         return OrganisationResponse.from(organisation);
     }
+
 
     @Transactional
     public OrganisationResponse updateStatus(Long id, OrganisationStatusRequest request) {
@@ -102,5 +105,28 @@ public class OrganisationService {
         if (slugTaken) {
             throw new ApiException(HttpStatus.CONFLICT, "An organisation with this slug already exists");
         }
+    }
+
+    // Tenant admin  allowed CRUD
+    @Transactional(readOnly = true)
+    public OrganisationResponse getOwnOrganisation() {
+        return OrganisationResponse.from(this.organisationRepository.findById(this.tenantService.getOwnOrganisation())
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Could not get your organisation")));
+    }
+
+    /**
+     * Tenant self-service rename: only the name changes, and only while the organisation is ACTIVE.
+     */
+    @Transactional
+    public OrganisationResponse updateName(TenantOrganisationUpdateRequest request) {
+        Organisation organisation = this.organisationRepository.findById(this.tenantService.getOwnOrganisation())
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Could not get your organisation"));
+
+
+        checkUnique(request.getName(), organisation.getSlug(), organisation.getId());
+        organisation.setName(request.getName());
+        organisation.setUpdatedAt(LocalDateTime.now());
+
+        return OrganisationResponse.from(organisation);
     }
 }
