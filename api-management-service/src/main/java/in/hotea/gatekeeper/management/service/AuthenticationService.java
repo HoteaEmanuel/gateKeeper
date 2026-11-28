@@ -28,6 +28,7 @@ public class AuthenticationService {
     private final PasswordEncoder passwordEncoder;
     private final JwtEncoder jwtEncoder;
     private final long expirationInSeconds;
+    private final String dummyPasswordHash;
 
     public AuthenticationService(
             ManagementUserRepository managementUserRepository, PasswordEncoder passwordEncoder, JwtEncoder jwtEncoder,
@@ -37,17 +38,20 @@ public class AuthenticationService {
         this.jwtEncoder = jwtEncoder;
         this.passwordEncoder = passwordEncoder;
         this.expirationInSeconds = expirationInSeconds;
+        this.dummyPasswordHash = passwordEncoder.encode("dummy-password-for-timing");
     }
 
 
     @Transactional(readOnly = true)
     public LoginResponse login(LoginRequest loginRequest) {
         ManagementUser managementUser = managementUserRepository.findUserByUsername(loginRequest.getUsername())
-                .orElseThrow(() -> invalidCredentials());
+                .orElse(null);
 
+        // Always run a BCrypt comparison so unknown users take as long as wrong passwords.
+        String hashToCheck = managementUser == null ? dummyPasswordHash : managementUser.getPasswordHash();
+        boolean passwordMatches = this.passwordEncoder.matches(loginRequest.getPassword(), hashToCheck);
 
-        if (!managementUser.isEnabled() || !this.passwordEncoder.matches(loginRequest.getPassword(),
-                managementUser.getPasswordHash())) {
+        if (managementUser == null || !managementUser.isEnabled() || !passwordMatches) {
             throw invalidCredentials();
         }
 

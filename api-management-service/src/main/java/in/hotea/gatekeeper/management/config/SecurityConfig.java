@@ -49,16 +49,22 @@ public class SecurityConfig {
         return new BCryptPasswordEncoder();
     }
 
+    private static SecretKey signingKey(String jwtSecret) {
+        byte[] keyBytes = jwtSecret.getBytes(StandardCharsets.UTF_8);
+        if (keyBytes.length < 32) {
+            throw new IllegalStateException("security.jwt.secret must be at least 32 bytes for HS256");
+        }
+        return new SecretKeySpec(keyBytes, "HmacSHA256");
+    }
+
     @Bean
     public JwtEncoder jwtEncoder(@Value("${security.jwt.secret}") String jwtSecret) {
-        SecretKey secretKey = new SecretKeySpec(jwtSecret.getBytes(StandardCharsets.UTF_8), "HmacSHA256");
-
-        return NimbusJwtEncoder.withSecretKey(secretKey).algorithm(MacAlgorithm.HS256).build();
+        return NimbusJwtEncoder.withSecretKey(signingKey(jwtSecret)).algorithm(MacAlgorithm.HS256).build();
     }
 
     @Bean
     public JwtDecoder jwtDecoder(@Value("${security.jwt.secret}") String jwtSecret) {
-        SecretKey secretKey = new SecretKeySpec(jwtSecret.getBytes(StandardCharsets.UTF_8), "HmacSHA256");
+        SecretKey secretKey = signingKey(jwtSecret);
 
         return NimbusJwtDecoder.withSecretKey(secretKey).macAlgorithm(MacAlgorithm.HS256).build();
     }
