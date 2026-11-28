@@ -3,18 +3,12 @@ package in.hotea.gatekeeper.management.service;
 import in.hotea.gatekeeper.management.dto.requestDTO.HeaderRuleRequest;
 import in.hotea.gatekeeper.management.dto.requestDTO.RoutePatchRequest;
 import in.hotea.gatekeeper.management.dto.requestDTO.RouteRequest;
+import in.hotea.gatekeeper.management.dto.responseDTO.AuditRecordResponse;
 import in.hotea.gatekeeper.management.dto.responseDTO.RouteResponse;
-import in.hotea.gatekeeper.management.entity.ApiRoute;
-import in.hotea.gatekeeper.management.entity.AuditAction;
-import in.hotea.gatekeeper.management.entity.AuditResourceType;
-import in.hotea.gatekeeper.management.entity.AuditResult;
-import in.hotea.gatekeeper.management.entity.HeaderAction;
-import in.hotea.gatekeeper.management.entity.Organisation;
-import in.hotea.gatekeeper.management.entity.OrganisationStatus;
-import in.hotea.gatekeeper.management.entity.RouteChangeType;
-import in.hotea.gatekeeper.management.entity.RouteHeaderRule;
+import in.hotea.gatekeeper.management.entity.*;
 import in.hotea.gatekeeper.management.exception.ApiException;
 import in.hotea.gatekeeper.management.repository.ApiRouteRepository;
+import in.hotea.gatekeeper.management.repository.ControlPlaneAuditRepository;
 import in.hotea.gatekeeper.management.repository.OrganisationRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -40,6 +34,31 @@ import java.util.regex.Pattern;
 public class RouteService {
 
 
+    private static final int DEFAULT_TIMEOUT_MS = 30000;
+    /**
+     * The HTTP methods a route may allow. TRACE and CONNECT are deliberately not supported.
+     */
+    private static final Set<String> SUPPORTED_METHODS =
+            Set.of("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS");
+    private static final int MAX_HEADER_RULES = 50;
+    /**
+     * RFC 7230 token: the characters allowed in a header field name.
+     */
+    private static final Pattern HEADER_NAME = Pattern.compile("^[!#$%&'*+.^_`|~0-9A-Za-z-]+$");
+    /**
+     * Control characters (CR, LF, NUL ...) would allow header injection; tab is allowed.
+     */
+    private static final Pattern HEADER_VALUE_FORBIDDEN = Pattern.compile("[\\x00-\\x08\\x0A-\\x1F\\x7F]");
+    /**
+     * Headers the proxy itself owns; rewriting them breaks framing or routing.
+     */
+    private static final Set<String> PROTECTED_HEADERS = Set.of("host", "content-length", "transfer-encoding",
+            "connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer", "upgrade");
+    /**
+     * Characters allowed in a path (RFC 3986 pchar plus the wildcard and template characters * { }).
+     */
+    private static final Pattern PATH_CHARS = Pattern.compile("^/[A-Za-z0-9._~!$&'()*+,;=:@%{}/-]*$");
+    private final ControlPlaneAuditRepository controlPlaneAuditRepository;
     private final ApiRouteRepository apiRouteRepository;
     private final OrganisationRepository organisationRepository;
     private final TenantContext tenantContext;
@@ -47,27 +66,37 @@ public class RouteService {
     private final ObjectMapper objectMapper;
     private final AuditService auditService;
 
+    private static AuditAction auditActionFor(RouteChangeType changeType) {
+        return switch (changeType) {
+            case CREATED -> AuditAction.CREATE;
+            case UPDATED -> AuditAction.UPDATE;
+            case ACTIVATED -> AuditAction.ACTIVATE;
+            case DEACTIVATED -> AuditAction.DEACTIVATE;
+            case DELETED -> AuditAction.DELETE;
+            case ROLLED_BACK -> AuditAction.ROLLBACK;
+        };
+    }
+
     @Transactional(readOnly = true)
     public List<RouteResponse> getAll() {
-        Long organisationId = tenantContext.getOwnOrganisation();
+        Long organisationId = tenantContext.getOwnOrganisationId();
         return apiRouteRepository.findAllByOrganisationId(organisationId).stream().map(RouteResponse::from).toList();
     }
 
     @Transactional(readOnly = true)
     public RouteResponse findById(Long id) {
-        return RouteResponse.from(getRoute(tenantContext.getOwnOrganisation(), id));
+        return RouteResponse.from(getRoute(tenantContext.getOwnOrganisationId(), id));
     }
-
 
     @Transactional
     public RouteResponse create(RouteRequest request) {
         long startedAt = System.nanoTime();
         Organisation organisation = null;
         try {
-            Long organisationId = tenantContext.getOwnOrganisation();
+            Long organisationId = tenantContext.getOwnOrganisationId();
             organisation = organisationRepository.getReferenceById(organisationId);
 
-            validate(request,organisationId);
+            validate(request, organisationId);
 
             if (request.getId() != null
                     && apiRouteRepository.findByIdAndOrganisationId(request.getId(), organisationId).isPresent()) {
@@ -100,7 +129,8 @@ public class RouteService {
             ApiRoute saved = apiRouteRepository.save(route);
             routeVersionService.saveVersion(saved, RouteChangeType.CREATED);
 
-            auditService.record(organisation, AuditAction.CREATE, AuditResourceType.ROUTE, String.valueOf(saved.getId()),
+            auditService.record(organisation, AuditAction.CREATE, AuditResourceType.ROUTE,
+                    String.valueOf(saved.getId()),
                     startedAt, AuditResult.SUCCESS, "name=" + saved.getName() + ", versionId=" + saved.getVersionId());
 
             return RouteResponse.from(saved);
@@ -111,13 +141,12 @@ public class RouteService {
         }
     }
 
-
     @Transactional
     public RouteResponse update(Long id, RouteRequest request) {
         long startedAt = System.nanoTime();
         Organisation organisation = null;
         try {
-            Long organisationId = tenantContext.getOwnOrganisation();
+            Long organisationId = tenantContext.getOwnOrganisationId();
             organisation = organisationRepository.getReferenceById(organisationId);
             ApiRoute route = getRoute(organisationId, id);
 
@@ -128,17 +157,7 @@ public class RouteService {
 
             boolean wasActive = route.isActive();
             LocalDateTime now = LocalDateTime.now();
-            route.setName(request.getName());
-            route.setPathPattern(request.getPathPattern());
-            route.setTargetBaseUrl(request.getTargetBaseUrl());
-            route.setPathPrefix(request.getPathPrefix());
-            route.setRequestsPerMinute(request.getRequestsPerMinute());
-            route.setTimeout(request.getTimeout() != null ? request.getTimeout() : DEFAULT_TIMEOUT_MS);
-            route.setIdempotent(Boolean.TRUE.equals(request.getIdempotent()));
-            route.setActive(request.isActive());
-            route.getAllowedMethods().clear();
-            route.getAllowedMethods().addAll(request.getAllowedMethods());
-            replaceHeaderRules(route, request.getHeaderRules(), now);
+            applyFullConfiguration(route, request, now);
             touch(route, now);
             RouteChangeType changeType = RouteVersionService.changeTypeForUpdate(wasActive, route.isActive());
             routeVersionService.saveVersion(route, changeType);
@@ -154,13 +173,15 @@ public class RouteService {
         }
     }
 
-    /** Partial update: only the fields that are present change, and only those are validated. */
+    /**
+     * Partial update: only the fields that are present change, and only those are validated.
+     */
     @Transactional
     public RouteResponse patch(Long id, RoutePatchRequest request) {
         long startedAt = System.nanoTime();
         Organisation organisation = null;
         try {
-            Long organisationId = tenantContext.getOwnOrganisation();
+            Long organisationId = tenantContext.getOwnOrganisationId();
             organisation = organisationRepository.getReferenceById(organisationId);
             ApiRoute route = getRoute(organisationId, id);
             boolean wasActive = route.isActive();
@@ -209,13 +230,15 @@ public class RouteService {
         }
     }
 
-    /** Hard delete: the allowed methods and header rules are removed with the route. */
+    /**
+     * Hard delete: the allowed methods and header rules are removed with the route.
+     */
     @Transactional
     public void delete(Long id) {
         long startedAt = System.nanoTime();
         Organisation organisation = null;
         try {
-            Long organisationId = tenantContext.getOwnOrganisation();
+            Long organisationId = tenantContext.getOwnOrganisationId();
             organisation = organisationRepository.getReferenceById(organisationId);
             ApiRoute route = getRoute(organisationId, id);
 
@@ -233,24 +256,13 @@ public class RouteService {
         }
     }
 
-    private static AuditAction auditActionFor(RouteChangeType changeType) {
-        return switch (changeType) {
-            case CREATED -> AuditAction.CREATE;
-            case UPDATED -> AuditAction.UPDATE;
-            case ACTIVATED -> AuditAction.ACTIVATE;
-            case DEACTIVATED -> AuditAction.DEACTIVATE;
-            case DELETED -> AuditAction.DELETE;
-        };
-    }
-
-    private static final int DEFAULT_TIMEOUT_MS = 30000;
-
-    /** A route that belongs to another organisation is reported as not found. */
+    /**
+     * A route that belongs to another organisation is reported as not found.
+     */
     private ApiRoute getRoute(Long organisationId, Long id) {
         return apiRouteRepository.findByIdAndOrganisationId(id, organisationId)
                 .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Route not found"));
     }
-
 
     private void touch(ApiRoute route, LocalDateTime now) {
         route.setUpdatedAt(now);
@@ -272,12 +284,16 @@ public class RouteService {
         }
     }
 
-    /** For create: the name and path pattern must not be used by another route in the organisation. */
+    /**
+     * For create: the name and path pattern must not be used by another route in the organisation.
+     */
     private void validate(RouteRequest request, Long organisationId) {
         validate(request, organisationId, null);
     }
 
-    /** Pass the route's own id on update so it does not conflict with itself. */
+    /**
+     * Pass the route's own id on update so it does not conflict with itself.
+     */
     private void validate(RouteRequest request, Long organisationId, Long currentId) {
         Organisation organisation = organisationRepository.findById(organisationId)
                 .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Organisation does not exist"));
@@ -307,13 +323,15 @@ public class RouteService {
         boolean taken = currentId == null
                 ? apiRouteRepository.existsByOrganisationIdAndPathPattern(organisationId, pathPattern)
                 : apiRouteRepository.existsByOrganisationIdAndPathPatternAndIdNot(organisationId, pathPattern,
-                        currentId);
+                currentId);
         if (taken) {
             throw new ApiException(HttpStatus.CONFLICT, "A route with this path pattern already exists");
         }
     }
 
-    /** The public path of every route must live under the organisation's slug: /{slug} or /{slug}/... */
+    /**
+     * The public path of every route must live under the organisation's slug: /{slug} or /{slug}/...
+     */
     private void validatePathPattern(String pathPattern, String slug) {
         validatePath("pathPattern", pathPattern);
 
@@ -322,10 +340,6 @@ public class RouteService {
             throw badRequest("pathPattern must start with the organisation slug: " + base);
         }
     }
-
-    /** The HTTP methods a route may allow. TRACE and CONNECT are deliberately not supported. */
-    private static final Set<String> SUPPORTED_METHODS =
-            Set.of("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS");
 
     private void validateAllowedMethods(Set<String> allowedMethods) {
         if (allowedMethods == null || allowedMethods.isEmpty()) {
@@ -340,18 +354,6 @@ public class RouteService {
             }
         }
     }
-
-    private static final int MAX_HEADER_RULES = 50;
-
-    /** RFC 7230 token: the characters allowed in a header field name. */
-    private static final Pattern HEADER_NAME = Pattern.compile("^[!#$%&'*+.^_`|~0-9A-Za-z-]+$");
-
-    /** Control characters (CR, LF, NUL ...) would allow header injection; tab is allowed. */
-    private static final Pattern HEADER_VALUE_FORBIDDEN = Pattern.compile("[\\x00-\\x08\\x0A-\\x1F\\x7F]");
-
-    /** Headers the proxy itself owns; rewriting them breaks framing or routing. */
-    private static final Set<String> PROTECTED_HEADERS = Set.of("host", "content-length", "transfer-encoding",
-            "connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer", "upgrade");
 
     private void validateHeaderRules(List<HeaderRuleRequest> rules) {
         if (rules == null || rules.isEmpty()) {
@@ -398,9 +400,6 @@ public class RouteService {
         }
     }
 
-    /** Characters allowed in a path (RFC 3986 pchar plus the wildcard and template characters * { }). */
-    private static final Pattern PATH_CHARS = Pattern.compile("^/[A-Za-z0-9._~!$&'()*+,;=:@%{}/-]*$");
-
     private void validatePath(String field, String path) {
         if (!PATH_CHARS.matcher(path).matches()) {
             throw badRequest(field + " must start with / and contain only valid path characters");
@@ -442,7 +441,74 @@ public class RouteService {
         return new ApiException(HttpStatus.BAD_REQUEST, message);
     }
 
+    /**
+     * Restores a route to the configuration of an earlier version. History is never rewritten: the restored
+     * configuration is saved as a new version (type ROLLED_BACK), so the rollback itself can be undone.
+     * The old configuration is validated again, because the route may now clash with another route's name or path.
+     */
+    @Transactional
+    public RouteResponse rollback(Long id, Long versionNumber) {
+        long startedAt = System.nanoTime();
+        Organisation organisation = null;
+        try {
+            Long organisationId = tenantContext.getOwnOrganisationId();
+            organisation = organisationRepository.getReferenceById(organisationId);
+            ApiRoute route = getRoute(organisationId, id);
 
+            if (versionNumber.equals(route.getVersionId())) {
+                throw new ApiException(HttpStatus.CONFLICT, "Version " + versionNumber + " is already the current one");
+            }
+
+            RouteRequest configuration = routeVersionService.getConfiguration(id, organisationId, versionNumber);
+            validate(configuration, organisationId, id);
+
+            Long previousVersion = route.getVersionId();
+            LocalDateTime now = LocalDateTime.now();
+            applyFullConfiguration(route, configuration, now);
+            touch(route, now);
+            routeVersionService.saveVersion(route, RouteChangeType.ROLLED_BACK);
+
+            auditService.record(organisation, AuditAction.ROLLBACK, AuditResourceType.ROUTE, String.valueOf(id),
+                    startedAt, AuditResult.SUCCESS, "restored version " + versionNumber + " (was " + previousVersion
+                            + ", now " + route.getVersionId() + ")");
+
+            return RouteResponse.from(route);
+        } catch (RuntimeException e) {
+            auditService.recordFailure(organisation, AuditAction.ROLLBACK, AuditResourceType.ROUTE,
+                    String.valueOf(id), startedAt, e);
+            throw e;
+        }
+    }
+
+    /** Overwrites every configurable field of the route; shared by a full update and a rollback. */
+    private void applyFullConfiguration(ApiRoute route, RouteRequest request, LocalDateTime now) {
+        route.setName(request.getName());
+        route.setPathPattern(request.getPathPattern());
+        route.setTargetBaseUrl(request.getTargetBaseUrl());
+        route.setPathPrefix(request.getPathPrefix());
+        route.setRequestsPerMinute(request.getRequestsPerMinute());
+        route.setTimeout(request.getTimeout() != null ? request.getTimeout() : DEFAULT_TIMEOUT_MS);
+        route.setIdempotent(Boolean.TRUE.equals(request.getIdempotent()));
+        route.setActive(request.isActive());
+        route.getAllowedMethods().clear();
+        route.getAllowedMethods().addAll(request.getAllowedMethods());
+        replaceHeaderRules(route, request.getHeaderRules(), now);
+    }
+
+    public List<AuditRecordResponse> getAuditRecords() {
+        Long organisationId = this.tenantContext.getOwnOrganisationId();
+
+
+        List<AuditRecordResponse> response = new ArrayList<AuditRecordResponse>();
+
+        List<ControlPlaneAuditRecord> records = this.controlPlaneAuditRepository.findAllByOrganisationIdOrderByCreatedDesc(
+                organisationId);
+
+
+        records.forEach(record -> response.add(AuditRecordResponse.from(record)));
+
+        return response;
+    }
 
     /*  GATEWAY  PART */
 

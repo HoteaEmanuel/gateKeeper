@@ -170,7 +170,7 @@ public class OrganisationService {
     // Tenant admin  allowed CRUD
     @Transactional(readOnly = true)
     public OrganisationResponse getOwnOrganisation() {
-        return OrganisationResponse.from(this.organisationRepository.findById(this.tenantService.getOwnOrganisation())
+        return OrganisationResponse.from(this.organisationRepository.findById(this.tenantService.getOwnOrganisationId())
                 .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Could not get your organisation")));
     }
 
@@ -183,7 +183,7 @@ public class OrganisationService {
         Organisation organisation = null;
         String resourceId = null;
         try {
-            organisation = this.organisationRepository.findById(this.tenantService.getOwnOrganisation())
+            organisation = this.organisationRepository.findById(this.tenantService.getOwnOrganisationId())
                     .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Could not get your organisation"));
 
 

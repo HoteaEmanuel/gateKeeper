@@ -8,6 +8,7 @@ public enum AuditAction {
     CREATE,
     UPDATE,
     DELETE,
+    ROLLBACK,
     ACTIVATE,
     DEACTIVATE,
     SUSPEND,

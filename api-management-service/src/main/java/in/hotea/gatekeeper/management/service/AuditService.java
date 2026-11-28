@@ -17,10 +17,14 @@ import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
 
 import java.time.LocalDateTime;
+import java.util.UUID;
+import java.util.regex.Pattern;
 
 @Slf4j
 @Service
 public class AuditService {
+    private static final Pattern CORRELATION_ID = Pattern.compile("[A-Za-z0-9._-]{1,64}");
+
     private final ControlPlaneAuditRepository controlPlaneAuditRepository;
     /** Failure records must survive the rollback of the operation that failed, so they get their own transaction. */
     private final TransactionTemplate newTransaction;
@@ -95,6 +99,13 @@ public class AuditService {
         if (!(RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes)) return null;
 
         HttpServletRequest request = ((ServletRequestAttributes) RequestContextHolder.getRequestAttributes()).getRequest();
-        return request.getHeader("X-Correlation-ID");
+        String header = request.getHeader("X-Correlation-ID");
+
+        // The header is client-controlled: accept only a short, safe token (it must also fit the column),
+        // otherwise issue a server-side id so the record is still traceable.
+        if (header != null && CORRELATION_ID.matcher(header).matches()) {
+            return header;
+        }
+        return UUID.randomUUID().toString();
     }
 }

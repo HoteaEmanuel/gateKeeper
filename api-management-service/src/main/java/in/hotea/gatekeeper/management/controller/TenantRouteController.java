@@ -2,6 +2,7 @@ package in.hotea.gatekeeper.management.controller;
 
 import in.hotea.gatekeeper.management.dto.requestDTO.RoutePatchRequest;
 import in.hotea.gatekeeper.management.dto.requestDTO.RouteRequest;
+import in.hotea.gatekeeper.management.dto.responseDTO.AuditRecordResponse;
 import in.hotea.gatekeeper.management.dto.responseDTO.RouteResponse;
 import in.hotea.gatekeeper.management.service.RouteService;
 import jakarta.validation.Valid;
@@ -50,8 +51,14 @@ public class TenantRouteController {
         return ResponseEntity.noContent().build();
     }
 
-    @GetMapping("/audit-record")
-    public ResponseEntity<List<AuditRecordResponse>> getAuditRecords(){
+    /** Restores the route to the configuration of an earlier version, saved as a new version. */
+    @PostMapping("/{id}/rollback/{versionNumber}")
+    public ResponseEntity<RouteResponse> rollback(@PathVariable Long id, @PathVariable Long versionNumber) {
+        return ResponseEntity.ok(routeService.rollback(id, versionNumber));
+    }
 
+    @GetMapping("/audit-record")
+    public ResponseEntity<List<AuditRecordResponse>> getAuditRecords() {
+        return ResponseEntity.ok(this.routeService.getAuditRecords());
     }
 }

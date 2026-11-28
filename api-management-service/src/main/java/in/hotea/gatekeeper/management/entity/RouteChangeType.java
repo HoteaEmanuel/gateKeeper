@@ -1,6 +1,6 @@
 package in.hotea.gatekeeper.management.entity;
 
-/** Why a route configuration version was recorded. Stored as text; guarded by a CHECK constraint (V11). */
+/** Why a route configuration version was recorded. Stored as text; guarded by a CHECK constraint (V12). */
 public enum RouteChangeType {
     CREATED,
     UPDATED,
@@ -8,5 +8,7 @@ public enum RouteChangeType {
     ACTIVATED,
     /** The change switched the route from active to inactive. */
     DEACTIVATED,
-    DELETED
+    DELETED,
+    /** The configuration was restored from an earlier version; recorded as a new version. */
+    ROLLED_BACK
 }

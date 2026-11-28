@@ -1,5 +1,6 @@
 package in.hotea.gatekeeper.management.service;
 
+import in.hotea.gatekeeper.management.dto.requestDTO.RouteRequest;
 import in.hotea.gatekeeper.management.dto.responseDTO.RouteVersionResponse;
 import in.hotea.gatekeeper.management.entity.ApiRoute;
 import in.hotea.gatekeeper.management.entity.RouteChangeType;
@@ -13,7 +14,9 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -54,7 +57,7 @@ public class RouteVersionService {
      */
     @Transactional(readOnly = true)
     public List<RouteVersionResponse> getHistory(Long routeId) {
-        Long organisationId = tenantContext.getOwnOrganisation();
+        Long organisationId = tenantContext.getOwnOrganisationId();
 
         List<RouteConfigurationVersion> versions = versionRepository
                 .findAllByRouteIdAndOrganisationIdOrderByVersionNumberDesc(routeId, organisationId);
@@ -65,6 +68,24 @@ public class RouteVersionService {
         }
 
         return versions.stream().map(this::toResponse).toList();
+    }
+
+    /**
+     * The configuration a route had at the given version, as a request, so it can be validated and applied
+     * like any other update. Scoped to the organisation, so another tenant's route is "not found".
+     */
+    @Transactional(readOnly = true)
+    public RouteRequest getConfiguration(Long routeId, Long organisationId, Long versionNumber) {
+        RouteConfigurationVersion version = versionRepository
+                .findByRouteIdAndOrganisationIdAndVersionNumber(routeId, organisationId, versionNumber)
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Route version not found"));
+
+        JsonNode snapshot = objectMapper.readTree(version.getConfigurationSnapshot());
+        if (snapshot instanceof ObjectNode object) {
+            // Bookkeeping fields of the snapshot that are not part of a route request.
+            object.remove(List.of("organisationId", "versionId"));
+        }
+        return objectMapper.treeToValue(snapshot, RouteRequest.class);
     }
 
     private RouteVersionResponse toResponse(RouteConfigurationVersion version) {

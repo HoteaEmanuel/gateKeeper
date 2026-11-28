@@ -21,7 +21,7 @@ public class TenantContext {
 
 
     @Transactional
-    public Long getOwnOrganisation() {
+    public Long getOwnOrganisationId() {
         Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
 
         if (!(authentication instanceof JwtAuthenticationToken))
