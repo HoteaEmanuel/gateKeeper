@@ -5,6 +5,7 @@ import in.hotea.gatekeeper.management.dto.requestDTO.LoginRequest;
 import in.hotea.gatekeeper.management.dto.responseDTO.LoginResponse;
 import in.hotea.gatekeeper.management.service.AuthenticationService;
 import jakarta.validation.Valid;
+import lombok.AllArgsConstructor;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -16,7 +17,7 @@ import org.springframework.web.bind.annotation.RestController;
 @RequiredArgsConstructor
 @RequestMapping("/api/auth")
 public class AuthenticationController {
-    private AuthenticationService authenticationService;
+    private final AuthenticationService authenticationService;
 
 
     @PostMapping("/login")
