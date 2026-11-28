@@ -1,11 +1,15 @@
 package in.hotea.gatekeeper.management.service;
 
+import in.hotea.gatekeeper.management.dto.responseDTO.RouteVersionResponse;
 import in.hotea.gatekeeper.management.entity.ApiRoute;
 import in.hotea.gatekeeper.management.entity.RouteChangeType;
 import in.hotea.gatekeeper.management.entity.RouteConfigurationVersion;
 import in.hotea.gatekeeper.management.entity.RouteHeaderRule;
+import in.hotea.gatekeeper.management.exception.ApiException;
+import in.hotea.gatekeeper.management.repository.ApiRouteRepository;
 import in.hotea.gatekeeper.management.repository.RouteConfigurationVersionRepository;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -23,6 +27,8 @@ import java.util.Map;
 public class RouteVersionService {
 
     private final RouteConfigurationVersionRepository versionRepository;
+    private final ApiRouteRepository apiRouteRepository;
+    private final TenantContext tenantContext;
     private final ObjectMapper objectMapper;
 
 
@@ -40,6 +46,29 @@ public class RouteVersionService {
         version.setConfigurationSnapshot(toSnapshot(route));
         version.setCreatedAt(LocalDateTime.now());
         versionRepository.save(version);
+    }
+
+    /**
+     * A route's history, newest first. Scoped to the caller's organisation, so another tenant's route id
+     * is "not found". A deleted route keeps its history, which stays readable.
+     */
+    @Transactional(readOnly = true)
+    public List<RouteVersionResponse> getHistory(Long routeId) {
+        Long organisationId = tenantContext.getOwnOrganisation();
+
+        List<RouteConfigurationVersion> versions = versionRepository
+                .findAllByRouteIdAndOrganisationIdOrderByVersionNumberDesc(routeId, organisationId);
+
+        // No history is fine for a route that exists (it predates versioning); unknown or foreign ids are 404.
+        if (versions.isEmpty() && !apiRouteRepository.existsByIdAndOrganisationId(routeId, organisationId)) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "Route not found");
+        }
+
+        return versions.stream().map(this::toResponse).toList();
+    }
+
+    private RouteVersionResponse toResponse(RouteConfigurationVersion version) {
+        return RouteVersionResponse.from(version, objectMapper.readTree(version.getConfigurationSnapshot()));
     }
 
     /** An update that flips the active flag is recorded as an activation or deactivation. */

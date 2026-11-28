@@ -13,6 +13,8 @@ public interface ApiRouteRepository extends JpaRepository<ApiRoute, Long> {
 
     Optional<ApiRoute> findByIdAndOrganisationId(Long id, Long organisationId);
 
+    boolean existsByIdAndOrganisationId(Long id, Long organisationId);
+
     List<ApiRoute> findAllByOrganisationId(Long organisationId);
 
     boolean existsByOrganisationIdAndNameIgnoreCase(Long organisationId, String name);
