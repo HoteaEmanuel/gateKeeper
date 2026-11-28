@@ -6,6 +6,7 @@ import in.hotea.gatekeeper.management.dto.requestDTO.RouteRequest;
 import in.hotea.gatekeeper.management.dto.responseDTO.AuditRecordResponse;
 import in.hotea.gatekeeper.management.dto.responseDTO.RouteResponse;
 import in.hotea.gatekeeper.management.entity.*;
+import in.hotea.gatekeeper.management.event.GatewayConfigurationEventService;
 import in.hotea.gatekeeper.management.exception.ApiException;
 import in.hotea.gatekeeper.management.repository.ApiRouteRepository;
 import in.hotea.gatekeeper.management.repository.ControlPlaneAuditRepository;
@@ -60,6 +61,7 @@ public class RouteService {
      * Characters allowed in a path (RFC 3986 pchar plus the wildcard and template characters * { }).
      */
     private static final Pattern PATH_CHARS = Pattern.compile("^/[A-Za-z0-9._~!$&'()*+,;=:@%{}/-]*$");
+    private static final int MAX_AUDIT_PAGE_SIZE = 100;
     private final ControlPlaneAuditRepository controlPlaneAuditRepository;
     private final ApiRouteRepository apiRouteRepository;
     private final OrganisationRepository organisationRepository;
@@ -68,6 +70,7 @@ public class RouteService {
     private final ObjectMapper objectMapper;
     private final AuditService auditService;
     private final TargetUrlGuard targetUrlGuard;
+    private final GatewayConfigurationEventService gatewayConfigurationEventService;
 
     private static AuditAction auditActionFor(RouteChangeType changeType) {
         return switch (changeType) {
@@ -136,12 +139,16 @@ public class RouteService {
                     String.valueOf(saved.getId()),
                     startedAt, AuditResult.SUCCESS, "name=" + saved.getName() + ", versionId=" + saved.getVersionId());
 
+
+            gatewayConfigurationEventService.publish("CREATED", organisationId, String.valueOf(route.getId()),
+                    route.getVersionId());
             return RouteResponse.from(saved);
         } catch (RuntimeException e) {
             auditService.recordFailure(organisation, AuditAction.CREATE, AuditResourceType.ROUTE, null,
                     startedAt, e);
             throw e;
         }
+
     }
 
     @Transactional
@@ -167,7 +174,8 @@ public class RouteService {
 
             auditService.record(organisation, auditActionFor(changeType), AuditResourceType.ROUTE, String.valueOf(id),
                     startedAt, AuditResult.SUCCESS, "name=" + route.getName() + ", versionId=" + route.getVersionId());
-
+            gatewayConfigurationEventService.publish("UPDATED", organisationId, String.valueOf(route.getId()),
+                    route.getVersionId());
             return RouteResponse.from(route);
         } catch (RuntimeException e) {
             auditService.recordFailure(organisation, AuditAction.UPDATE, AuditResourceType.ROUTE, String.valueOf(id),
@@ -225,6 +233,8 @@ public class RouteService {
             auditService.record(organisation, auditActionFor(changeType), AuditResourceType.ROUTE, String.valueOf(id),
                     startedAt, AuditResult.SUCCESS, "name=" + route.getName() + ", versionId=" + route.getVersionId());
 
+            gatewayConfigurationEventService.publish("UPDATED", organisationId, String.valueOf(route.getId()),
+                    route.getVersionId());
             return RouteResponse.from(route);
         } catch (RuntimeException e) {
             auditService.recordFailure(organisation, AuditAction.UPDATE, AuditResourceType.ROUTE, String.valueOf(id),
@@ -252,6 +262,9 @@ public class RouteService {
 
             auditService.record(organisation, AuditAction.DELETE, AuditResourceType.ROUTE, String.valueOf(id),
                     startedAt, AuditResult.SUCCESS, "name=" + route.getName() + ", versionId=" + route.getVersionId());
+
+            gatewayConfigurationEventService.publish("DELETED", organisationId, String.valueOf(route.getId()),
+                    route.getVersionId());
         } catch (RuntimeException e) {
             auditService.recordFailure(organisation, AuditAction.DELETE, AuditResourceType.ROUTE, String.valueOf(id),
                     startedAt, e);
@@ -476,6 +489,8 @@ public class RouteService {
                     startedAt, AuditResult.SUCCESS, "restored version " + versionNumber + " (was " + previousVersion
                             + ", now " + route.getVersionId() + ")");
 
+
+            gatewayConfigurationEventService.publish("ROLLBACK", organisationId, String.valueOf(route.getId()), route.getVersionId());
             return RouteResponse.from(route);
         } catch (RuntimeException e) {
             auditService.recordFailure(organisation, AuditAction.ROLLBACK, AuditResourceType.ROUTE,
@@ -484,7 +499,9 @@ public class RouteService {
         }
     }
 
-    /** Overwrites every configurable field of the route; shared by a full update and a rollback. */
+    /**
+     * Overwrites every configurable field of the route; shared by a full update and a rollback.
+     */
     private void applyFullConfiguration(ApiRoute route, RouteRequest request, LocalDateTime now) {
         route.setName(request.getName());
         route.setPathPattern(request.getPathPattern());
@@ -499,9 +516,9 @@ public class RouteService {
         replaceHeaderRules(route, request.getHeaderRules(), now);
     }
 
-    private static final int MAX_AUDIT_PAGE_SIZE = 100;
-
-    /** The caller's audit trail, newest first. Paged and capped, because the table only ever grows. */
+    /**
+     * The caller's audit trail, newest first. Paged and capped, because the table only ever grows.
+     */
     @Transactional(readOnly = true)
     public List<AuditRecordResponse> getAuditRecords(int page, int size) {
         Long organisationId = this.tenantContext.getOwnOrganisationId();

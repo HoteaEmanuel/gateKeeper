@@ -9,6 +9,7 @@ import in.hotea.gatekeeper.management.entity.AuditResourceType;
 import in.hotea.gatekeeper.management.entity.AuditResult;
 import in.hotea.gatekeeper.management.entity.Organisation;
 import in.hotea.gatekeeper.management.entity.OrganisationStatus;
+import in.hotea.gatekeeper.management.event.GatewayConfigurationEventService;
 import in.hotea.gatekeeper.management.repository.OrganisationRepository;
 import in.hotea.gatekeeper.management.exception.ApiException;
 import lombok.RequiredArgsConstructor;
@@ -26,6 +27,7 @@ public class OrganisationService {
     private final OrganisationRepository organisationRepository;
     private final TenantContext tenantService;
     private final AuditService auditService;
+    private final GatewayConfigurationEventService eventService;
 
 
     @Transactional
@@ -104,6 +106,11 @@ public class OrganisationService {
                     AuditResourceType.ORGANISATION, String.valueOf(id), startedAt, AuditResult.SUCCESS,
                     "status: " + previousStatus + " -> " + request.getStatus());
 
+
+            if (previousStatus != request.getStatus()) {
+                eventService.publish("ORGANISATION_STATUS_CHANGED", id, null, null);
+            }
+
             return OrganisationResponse.from(organisation);
         } catch (RuntimeException e) {
             auditService.recordFailure(organisation, AuditAction.UPDATE, AuditResourceType.ORGANISATION, String.valueOf(id),
@@ -138,6 +145,8 @@ public class OrganisationService {
 
             auditService.record(organisation, AuditAction.DELETE, AuditResourceType.ORGANISATION, String.valueOf(id),
                     startedAt, AuditResult.SUCCESS, "slug=" + organisation.getSlug());
+
+            eventService.publish("ORGANISATION_DELETED", id, null, null);
         } catch (RuntimeException e) {
             auditService.recordFailure(organisation, AuditAction.DELETE, AuditResourceType.ORGANISATION, String.valueOf(id),
                     startedAt, e);
