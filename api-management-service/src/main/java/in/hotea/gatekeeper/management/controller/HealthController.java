@@ -1,10 +1,9 @@
 package in.hotea.gatekeeper.management.controller;
 
 
-import in.hotea.gatekeeper.management.dto.responseDto.HealthResponse;
+import in.hotea.gatekeeper.management.dto.responseDTO.HealthResponse;
 import in.hotea.gatekeeper.management.service.HealthService;
 import lombok.RequiredArgsConstructor;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;

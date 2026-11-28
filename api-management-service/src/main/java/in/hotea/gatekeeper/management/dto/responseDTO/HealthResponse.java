@@ -1,4 +1,4 @@
-package in.hotea.gatekeeper.management.dto.responseDto;
+package in.hotea.gatekeeper.management.dto.responseDTO;
 
 
 import lombok.AllArgsConstructor;
