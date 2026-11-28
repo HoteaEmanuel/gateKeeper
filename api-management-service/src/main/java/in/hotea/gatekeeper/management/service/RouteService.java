@@ -67,6 +67,7 @@ public class RouteService {
     private final RouteVersionService routeVersionService;
     private final ObjectMapper objectMapper;
     private final AuditService auditService;
+    private final TargetUrlGuard targetUrlGuard;
 
     private static AuditAction auditActionFor(RouteChangeType changeType) {
         return switch (changeType) {
@@ -431,6 +432,7 @@ public class RouteService {
         if (uri.getHost() == null || uri.getHost().isBlank()) {
             throw badRequest("targetBaseUrl must include a host");
         }
+        targetUrlGuard.assertAllowed(uri.getHost());
         if (uri.getUserInfo() != null) {
             throw badRequest("targetBaseUrl must not contain credentials");
         }
