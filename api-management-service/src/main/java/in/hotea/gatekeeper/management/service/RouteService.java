@@ -11,6 +11,8 @@ import in.hotea.gatekeeper.management.repository.ApiRouteRepository;
 import in.hotea.gatekeeper.management.repository.ControlPlaneAuditRepository;
 import in.hotea.gatekeeper.management.repository.OrganisationRepository;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -495,19 +497,16 @@ public class RouteService {
         replaceHeaderRules(route, request.getHeaderRules(), now);
     }
 
-    public List<AuditRecordResponse> getAuditRecords() {
+    private static final int MAX_AUDIT_PAGE_SIZE = 100;
+
+    /** The caller's audit trail, newest first. Paged and capped, because the table only ever grows. */
+    @Transactional(readOnly = true)
+    public List<AuditRecordResponse> getAuditRecords(int page, int size) {
         Long organisationId = this.tenantContext.getOwnOrganisationId();
+        Pageable pageable = PageRequest.of(Math.max(page, 0), Math.min(Math.max(size, 1), MAX_AUDIT_PAGE_SIZE));
 
-
-        List<AuditRecordResponse> response = new ArrayList<AuditRecordResponse>();
-
-        List<ControlPlaneAuditRecord> records = this.controlPlaneAuditRepository.findAllByOrganisationIdOrderByCreatedDesc(
-                organisationId);
-
-
-        records.forEach(record -> response.add(AuditRecordResponse.from(record)));
-
-        return response;
+        return this.controlPlaneAuditRepository.findAllByOrganisationIdOrderByCreatedDesc(organisationId, pageable)
+                .stream().map(AuditRecordResponse::from).toList();
     }
 
     /*  GATEWAY  PART */

@@ -58,7 +58,8 @@ public class TenantRouteController {
     }
 
     @GetMapping("/audit-record")
-    public ResponseEntity<List<AuditRecordResponse>> getAuditRecords() {
-        return ResponseEntity.ok(this.routeService.getAuditRecords());
+    public ResponseEntity<List<AuditRecordResponse>> getAuditRecords(
+            @RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "50") int size) {
+        return ResponseEntity.ok(this.routeService.getAuditRecords(page, size));
     }
 }

@@ -75,7 +75,12 @@ public class AuditService {
             long startedAt, Exception cause
     ) {
         AuditResult result = AuditResult.FAILURE;
-        String details = cause.getClass().getSimpleName() + ": " + cause.getMessage();
+        // Unexpected exceptions can carry SQL, constraint names or other internals, and tenants can read
+        // their audit trail: keep only the exception type here and the full error in the log.
+        String details = "Unexpected error (" + cause.getClass().getSimpleName() + ")";
+        if (!(cause instanceof ApiException)) {
+            log.warn("Audited {} {} failed unexpectedly", action, resourceType, cause);
+        }
         if (cause instanceof ApiException apiException) {
             HttpStatus status = apiException.getHttpStatus();
             if (status == HttpStatus.UNAUTHORIZED || status == HttpStatus.FORBIDDEN) {
