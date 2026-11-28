@@ -27,6 +27,14 @@ import java.util.Collections;
 @Configuration
 public class SecurityConfig {
 
+    private static SecretKey signingKey(String jwtSecret) {
+        byte[] keyBytes = jwtSecret.getBytes(StandardCharsets.UTF_8);
+        if (keyBytes.length < 32) {
+            throw new IllegalStateException("security.jwt.secret must be at least 32 bytes for HS256");
+        }
+        return new SecretKeySpec(keyBytes, "HmacSHA256");
+    }
+
     @Bean
     public SecurityFilterChain securityFilterChain(
             HttpSecurity httpSecurity
@@ -34,8 +42,11 @@ public class SecurityConfig {
         httpSecurity.csrf(AbstractHttpConfigurer::disable)
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(
-                        authorize -> authorize.requestMatchers("/health", "/api/auth/login").permitAll().anyRequest()
-                                .authenticated())
+                        authorize -> authorize.requestMatchers("/health", "/api/auth/login").permitAll()
+                                .requestMatchers("/api/platform/**").hasRole("PLATFORM_ADMIN")
+                                .requestMatchers("/api/tenant/**").hasRole("TENANT_ADMIN")
+                                .requestMatchers("/api/gateway/**").hasRole("GATEWAY_SERVICE")
+                                .anyRequest().authenticated())
                 .oauth2ResourceServer(
                         oauth2 -> oauth2.jwt(jwt -> jwt.jwtAuthenticationConverter(jwtAuthenticationConverter())));
 
@@ -43,18 +54,9 @@ public class SecurityConfig {
         return httpSecurity.build();
     }
 
-
     @Bean
     public PasswordEncoder passwordEncoder() {
         return new BCryptPasswordEncoder();
-    }
-
-    private static SecretKey signingKey(String jwtSecret) {
-        byte[] keyBytes = jwtSecret.getBytes(StandardCharsets.UTF_8);
-        if (keyBytes.length < 32) {
-            throw new IllegalStateException("security.jwt.secret must be at least 32 bytes for HS256");
-        }
-        return new SecretKeySpec(keyBytes, "HmacSHA256");
     }
 
     @Bean

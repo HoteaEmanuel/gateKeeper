@@ -11,4 +11,12 @@ import java.util.Optional;
 public interface ManagementUserRepository extends JpaRepository<ManagementUser, Long> {
 
     Optional<ManagementUser> findUserByUsername(String username);
+
+    Optional<ManagementUser> findByOrganisationIdAndRoleName(Long organisationId, String roleName);
+
+    boolean existsByOrganisationIdAndRoleName(Long organisationId, String roleName);
+
+    boolean existsByUsernameIgnoreCase(String username);
+
+    boolean existsByUsernameIgnoreCaseAndIdNot(String username, Long id);
 }
