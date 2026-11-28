@@ -4,6 +4,9 @@ import in.hotea.gatekeeper.management.dto.requestDTO.OrganisationRequest;
 import in.hotea.gatekeeper.management.dto.responseDTO.OrganisationResponse;
 import in.hotea.gatekeeper.management.dto.requestDTO.OrganisationStatusRequest;
 import in.hotea.gatekeeper.management.dto.requestDTO.TenantOrganisationUpdateRequest;
+import in.hotea.gatekeeper.management.entity.AuditAction;
+import in.hotea.gatekeeper.management.entity.AuditResourceType;
+import in.hotea.gatekeeper.management.entity.AuditResult;
 import in.hotea.gatekeeper.management.entity.Organisation;
 import in.hotea.gatekeeper.management.entity.OrganisationStatus;
 import in.hotea.gatekeeper.management.repository.OrganisationRepository;
@@ -22,19 +25,31 @@ public class OrganisationService {
 
     private final OrganisationRepository organisationRepository;
     private final TenantContext tenantService;
+    private final AuditService auditService;
 
 
     @Transactional
     public OrganisationResponse create(OrganisationRequest request) {
-        checkUnique(request.getName(), request.getSlug(), null);
-        Organisation organisation = new Organisation();
-        organisation.setName(request.getName());
-        organisation.setSlug(request.getSlug());
-        organisation.setStatus(OrganisationStatus.PENDING);
-        organisation.setCreatedAt(LocalDateTime.now());
-        organisation.setUpdatedAt(LocalDateTime.now());
+        long startedAt = System.nanoTime();
+        try {
+            checkUnique(request.getName(), request.getSlug(), null);
+            Organisation organisation = new Organisation();
+            organisation.setName(request.getName());
+            organisation.setSlug(request.getSlug());
+            organisation.setStatus(OrganisationStatus.PENDING);
+            organisation.setCreatedAt(LocalDateTime.now());
+            organisation.setUpdatedAt(LocalDateTime.now());
 
-        return OrganisationResponse.from(organisationRepository.save(organisation));
+            Organisation saved = organisationRepository.save(organisation);
+            auditService.record(saved, AuditAction.CREATE, AuditResourceType.ORGANISATION, String.valueOf(saved.getId()),
+                    startedAt, AuditResult.SUCCESS, "name=" + saved.getName() + ", slug=" + saved.getSlug());
+
+            return OrganisationResponse.from(saved);
+        } catch (RuntimeException e) {
+            auditService.recordFailure(null, AuditAction.CREATE, AuditResourceType.ORGANISATION, null,
+                    startedAt, e);
+            throw e;
+        }
     }
 
     @Transactional(readOnly = true)
@@ -50,27 +65,61 @@ public class OrganisationService {
 
     @Transactional
     public OrganisationResponse update(Long id, OrganisationRequest request) {
-        Organisation organisation = getActiveOrganisation(id);
+        long startedAt = System.nanoTime();
+        Organisation organisation = null;
+        try {
+            organisation = getActiveOrganisation(id);
 
-        checkUnique(request.getName(), request.getSlug(), id);
-        organisation.setName(request.getName());
-        organisation.setSlug(request.getSlug());
-        organisation.setUpdatedAt(LocalDateTime.now());
+            checkUnique(request.getName(), request.getSlug(), id);
+            organisation.setName(request.getName());
+            organisation.setSlug(request.getSlug());
+            organisation.setUpdatedAt(LocalDateTime.now());
 
-        return OrganisationResponse.from(organisation);
+            auditService.record(organisation, AuditAction.UPDATE, AuditResourceType.ORGANISATION, String.valueOf(id),
+                    startedAt, AuditResult.SUCCESS, "name=" + organisation.getName() + ", slug=" + organisation.getSlug());
+
+            return OrganisationResponse.from(organisation);
+        } catch (RuntimeException e) {
+            auditService.recordFailure(organisation, AuditAction.UPDATE, AuditResourceType.ORGANISATION, String.valueOf(id),
+                    startedAt, e);
+            throw e;
+        }
     }
 
 
     @Transactional
     public OrganisationResponse updateStatus(Long id, OrganisationStatusRequest request) {
-        if (request.getStatus() == OrganisationStatus.DELETED)
-            throw new ApiException(HttpStatus.CONFLICT, "Use DELETE for deleting an organisation");
-        Organisation organisation = getActiveOrganisation(id);
+        long startedAt = System.nanoTime();
+        Organisation organisation = null;
+        try {
+            if (request.getStatus() == OrganisationStatus.DELETED)
+                throw new ApiException(HttpStatus.CONFLICT, "Use DELETE for deleting an organisation");
+            organisation = getActiveOrganisation(id);
 
-        organisation.setStatus(request.getStatus());
-        organisation.setUpdatedAt(LocalDateTime.now());
+            OrganisationStatus previousStatus = organisation.getStatus();
+            organisation.setStatus(request.getStatus());
+            organisation.setUpdatedAt(LocalDateTime.now());
 
-        return OrganisationResponse.from(organisation);
+            auditService.record(organisation, actionForStatusChange(previousStatus, request.getStatus()),
+                    AuditResourceType.ORGANISATION, String.valueOf(id), startedAt, AuditResult.SUCCESS,
+                    "status: " + previousStatus + " -> " + request.getStatus());
+
+            return OrganisationResponse.from(organisation);
+        } catch (RuntimeException e) {
+            auditService.recordFailure(organisation, AuditAction.UPDATE, AuditResourceType.ORGANISATION, String.valueOf(id),
+                    startedAt, e);
+            throw e;
+        }
+    }
+
+    private static AuditAction actionForStatusChange(OrganisationStatus from, OrganisationStatus to) {
+        if (to == OrganisationStatus.ACTIVE) {
+            return from == OrganisationStatus.PENDING ? AuditAction.APPROVE : AuditAction.ACTIVATE;
+        }
+        if (to == OrganisationStatus.SUSPENDED) {
+            return AuditAction.SUSPEND;
+        }
+        return AuditAction.UPDATE;
     }
 
     /**
@@ -78,11 +127,22 @@ public class OrganisationService {
      */
     @Transactional
     public void delete(Long id) {
-        Organisation organisation = getActiveOrganisation(id);
+        long startedAt = System.nanoTime();
+        Organisation organisation = null;
+        try {
+            organisation = getActiveOrganisation(id);
 
-        organisation.setStatus(OrganisationStatus.DELETED);
-        organisation.setDeletedAt(LocalDateTime.now());
-        organisation.setUpdatedAt(LocalDateTime.now());
+            organisation.setStatus(OrganisationStatus.DELETED);
+            organisation.setDeletedAt(LocalDateTime.now());
+            organisation.setUpdatedAt(LocalDateTime.now());
+
+            auditService.record(organisation, AuditAction.DELETE, AuditResourceType.ORGANISATION, String.valueOf(id),
+                    startedAt, AuditResult.SUCCESS, "slug=" + organisation.getSlug());
+        } catch (RuntimeException e) {
+            auditService.recordFailure(organisation, AuditAction.DELETE, AuditResourceType.ORGANISATION, String.valueOf(id),
+                    startedAt, e);
+            throw e;
+        }
     }
 
     private Organisation getActiveOrganisation(Long id) {
@@ -119,14 +179,28 @@ public class OrganisationService {
      */
     @Transactional
     public OrganisationResponse updateName(TenantOrganisationUpdateRequest request) {
-        Organisation organisation = this.organisationRepository.findById(this.tenantService.getOwnOrganisation())
-                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Could not get your organisation"));
+        long startedAt = System.nanoTime();
+        Organisation organisation = null;
+        String resourceId = null;
+        try {
+            organisation = this.organisationRepository.findById(this.tenantService.getOwnOrganisation())
+                    .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Could not get your organisation"));
 
 
-        checkUnique(request.getName(), organisation.getSlug(), organisation.getId());
-        organisation.setName(request.getName());
-        organisation.setUpdatedAt(LocalDateTime.now());
+            resourceId = String.valueOf(organisation.getId());
+            checkUnique(request.getName(), organisation.getSlug(), organisation.getId());
+            String previousName = organisation.getName();
+            organisation.setName(request.getName());
+            organisation.setUpdatedAt(LocalDateTime.now());
 
-        return OrganisationResponse.from(organisation);
+            auditService.record(organisation, AuditAction.UPDATE, AuditResourceType.ORGANISATION, resourceId,
+                    startedAt, AuditResult.SUCCESS, "name: " + previousName + " -> " + organisation.getName());
+
+            return OrganisationResponse.from(organisation);
+        } catch (RuntimeException e) {
+            auditService.recordFailure(organisation, AuditAction.UPDATE, AuditResourceType.ORGANISATION, resourceId,
+                    startedAt, e);
+            throw e;
+        }
     }
 }

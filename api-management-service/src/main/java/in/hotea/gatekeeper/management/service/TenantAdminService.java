@@ -4,6 +4,9 @@ import in.hotea.gatekeeper.management.dto.requestDTO.TenantAdminRequest;
 import in.hotea.gatekeeper.management.dto.requestDTO.TenantAdminStatusRequest;
 import in.hotea.gatekeeper.management.dto.requestDTO.TenantAdminUpdateRequest;
 import in.hotea.gatekeeper.management.dto.responseDTO.TenantAdminResponse;
+import in.hotea.gatekeeper.management.entity.AuditAction;
+import in.hotea.gatekeeper.management.entity.AuditResourceType;
+import in.hotea.gatekeeper.management.entity.AuditResult;
 import in.hotea.gatekeeper.management.entity.ManagementUser;
 import in.hotea.gatekeeper.management.entity.Organisation;
 import in.hotea.gatekeeper.management.entity.OrganisationStatus;
@@ -30,6 +33,7 @@ public class TenantAdminService {
     private final OrganisationRepository organisationRepository;
     private final RoleRepository roleRepository;
     private final PasswordEncoder passwordEncoder;
+    private final AuditService auditService;
 
     @Transactional(readOnly = true)
     public TenantAdminResponse find(Long organisationId) {
@@ -38,49 +42,95 @@ public class TenantAdminService {
 
     @Transactional
     public TenantAdminResponse create(Long organisationId, TenantAdminRequest request) {
-        Organisation organisation = getActiveOrganisation(organisationId);
-        if (managementUserRepository.existsByOrganisationIdAndRoleName(organisationId, TENANT_ADMIN)) {
-            throw new ApiException(HttpStatus.CONFLICT, "This organisation already has a tenant admin");
+        long startedAt = System.nanoTime();
+        Organisation organisation = null;
+        String resourceId = null;
+        try {
+            organisation = getActiveOrganisation(organisationId);
+            if (managementUserRepository.existsByOrganisationIdAndRoleName(organisationId, TENANT_ADMIN)) {
+                throw new ApiException(HttpStatus.CONFLICT, "This organisation already has a tenant admin");
+            }
+            checkUsernameUnique(request.getUsername(), null);
+
+            Role role = roleRepository.findByName(TENANT_ADMIN)
+                    .orElseThrow(() -> new ApiException(HttpStatus.INTERNAL_SERVER_ERROR, "TENANT_ADMIN role is missing"));
+
+            ManagementUser user = new ManagementUser();
+            user.setOrganisation(organisation);
+            user.setRole(role);
+            user.setUsername(request.getUsername());
+            user.setPasswordHash(passwordEncoder.encode(request.getPassword()));
+            user.setEnabled(request.isEnabled());
+            user.setCreatedAt(LocalDateTime.now());
+            user.setUpdatedAt(LocalDateTime.now());
+
+            ManagementUser saved = managementUserRepository.save(user);
+            auditService.record(organisation, AuditAction.CREATE, AuditResourceType.TENANT_ADMIN,
+                    String.valueOf(saved.getId()), startedAt, AuditResult.SUCCESS, "username=" + saved.getUsername());
+
+            return TenantAdminResponse.from(saved);
+        } catch (RuntimeException e) {
+            auditService.recordFailure(organisation, AuditAction.CREATE, AuditResourceType.TENANT_ADMIN, resourceId,
+                    startedAt, e);
+            throw e;
         }
-        checkUsernameUnique(request.getUsername(), null);
-
-        Role role = roleRepository.findByName(TENANT_ADMIN)
-                .orElseThrow(() -> new ApiException(HttpStatus.INTERNAL_SERVER_ERROR, "TENANT_ADMIN role is missing"));
-
-        ManagementUser user = new ManagementUser();
-        user.setOrganisation(organisation);
-        user.setRole(role);
-        user.setUsername(request.getUsername());
-        user.setPasswordHash(passwordEncoder.encode(request.getPassword()));
-        user.setEnabled(request.isEnabled());
-        user.setCreatedAt(LocalDateTime.now());
-        user.setUpdatedAt(LocalDateTime.now());
-
-        return TenantAdminResponse.from(managementUserRepository.save(user));
     }
 
     @Transactional
     public TenantAdminResponse update(Long organisationId, TenantAdminUpdateRequest request) {
-        ManagementUser user = getTenantAdmin(organisationId);
-        checkUsernameUnique(request.getUsername(), user.getId());
+        long startedAt = System.nanoTime();
+        Organisation organisation = null;
+        String resourceId = null;
+        try {
+            ManagementUser user = getTenantAdmin(organisationId);
+            organisation = user.getOrganisation();
+            resourceId = String.valueOf(user.getId());
+            checkUsernameUnique(request.getUsername(), user.getId());
 
-        user.setUsername(request.getUsername());
-        if (request.getPassword() != null) {
-            user.setPasswordHash(passwordEncoder.encode(request.getPassword()));
+            String previousUsername = user.getUsername();
+            user.setUsername(request.getUsername());
+            boolean passwordChanged = request.getPassword() != null;
+            if (passwordChanged) {
+                user.setPasswordHash(passwordEncoder.encode(request.getPassword()));
+            }
+            user.setUpdatedAt(LocalDateTime.now());
+
+            // Never put the password (or its hash) in the audit details, only the fact that it changed.
+            auditService.record(organisation, AuditAction.UPDATE, AuditResourceType.TENANT_ADMIN, resourceId,
+                    startedAt, AuditResult.SUCCESS, "username: " + previousUsername + " -> " + user.getUsername()
+                            + ", passwordChanged=" + passwordChanged);
+
+            return TenantAdminResponse.from(user);
+        } catch (RuntimeException e) {
+            auditService.recordFailure(organisation, AuditAction.UPDATE, AuditResourceType.TENANT_ADMIN, resourceId,
+                    startedAt, e);
+            throw e;
         }
-        user.setUpdatedAt(LocalDateTime.now());
-
-        return TenantAdminResponse.from(user);
     }
 
     @Transactional
     public TenantAdminResponse updateStatus(Long organisationId, TenantAdminStatusRequest request) {
-        ManagementUser user = getTenantAdmin(organisationId);
+        long startedAt = System.nanoTime();
+        Organisation organisation = null;
+        String resourceId = null;
+        AuditAction action = Boolean.TRUE.equals(request.getEnabled()) ? AuditAction.ACTIVATE : AuditAction.DEACTIVATE;
+        try {
+            ManagementUser user = getTenantAdmin(organisationId);
+            organisation = user.getOrganisation();
+            resourceId = String.valueOf(user.getId());
 
-        user.setEnabled(request.getEnabled());
-        user.setUpdatedAt(LocalDateTime.now());
+            user.setEnabled(request.getEnabled());
+            user.setUpdatedAt(LocalDateTime.now());
 
-        return TenantAdminResponse.from(user);
+            auditService.record(organisation, action, AuditResourceType.TENANT_ADMIN, resourceId, startedAt,
+                    AuditResult.SUCCESS, "enabled=" + request.getEnabled());
+
+            return TenantAdminResponse.from(user);
+        } catch (RuntimeException e) {
+            auditService.recordFailure(organisation, action, AuditResourceType.TENANT_ADMIN, resourceId,
+                    startedAt, e);
+            throw e;
+        }
     }
 
     /**
@@ -88,7 +138,22 @@ public class TenantAdminService {
      */
     @Transactional
     public void delete(Long organisationId) {
-        managementUserRepository.delete(getTenantAdmin(organisationId));
+        long startedAt = System.nanoTime();
+        Organisation organisation = null;
+        String resourceId = null;
+        try {
+            ManagementUser user = getTenantAdmin(organisationId);
+            organisation = user.getOrganisation();
+            resourceId = String.valueOf(user.getId());
+            managementUserRepository.delete(user);
+
+            auditService.record(organisation, AuditAction.DELETE, AuditResourceType.TENANT_ADMIN, resourceId,
+                    startedAt, AuditResult.SUCCESS, "username=" + user.getUsername());
+        } catch (RuntimeException e) {
+            auditService.recordFailure(organisation, AuditAction.DELETE, AuditResourceType.TENANT_ADMIN, resourceId,
+                    startedAt, e);
+            throw e;
+        }
     }
 
     private Organisation getActiveOrganisation(Long organisationId) {

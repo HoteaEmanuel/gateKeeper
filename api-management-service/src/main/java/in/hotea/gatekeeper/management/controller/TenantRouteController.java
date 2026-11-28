@@ -49,4 +49,9 @@ public class TenantRouteController {
         routeService.delete(id);
         return ResponseEntity.noContent().build();
     }
+
+    @GetMapping("/audit-record")
+    public ResponseEntity<List<AuditRecordResponse>> getAuditRecords(){
+
+    }
 }

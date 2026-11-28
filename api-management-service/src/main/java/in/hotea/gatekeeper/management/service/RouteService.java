@@ -5,6 +5,9 @@ import in.hotea.gatekeeper.management.dto.requestDTO.RoutePatchRequest;
 import in.hotea.gatekeeper.management.dto.requestDTO.RouteRequest;
 import in.hotea.gatekeeper.management.dto.responseDTO.RouteResponse;
 import in.hotea.gatekeeper.management.entity.ApiRoute;
+import in.hotea.gatekeeper.management.entity.AuditAction;
+import in.hotea.gatekeeper.management.entity.AuditResourceType;
+import in.hotea.gatekeeper.management.entity.AuditResult;
 import in.hotea.gatekeeper.management.entity.HeaderAction;
 import in.hotea.gatekeeper.management.entity.Organisation;
 import in.hotea.gatekeeper.management.entity.OrganisationStatus;
@@ -42,6 +45,7 @@ public class RouteService {
     private final TenantContext tenantContext;
     private final RouteVersionService routeVersionService;
     private final ObjectMapper objectMapper;
+    private final AuditService auditService;
 
     @Transactional(readOnly = true)
     public List<RouteResponse> getAll() {
@@ -57,128 +61,186 @@ public class RouteService {
 
     @Transactional
     public RouteResponse create(RouteRequest request) {
+        long startedAt = System.nanoTime();
+        Organisation organisation = null;
+        try {
+            Long organisationId = tenantContext.getOwnOrganisation();
+            organisation = organisationRepository.getReferenceById(organisationId);
 
-        Long organisationId = tenantContext.getOwnOrganisation();
+            validate(request,organisationId);
 
-        validate(request,organisationId);
+            if (request.getId() != null
+                    && apiRouteRepository.findByIdAndOrganisationId(request.getId(), organisationId).isPresent()) {
+                throw new ApiException(HttpStatus.CONFLICT, "A route with this id already exists");
+            }
 
-        if (request.getId() != null
-                && apiRouteRepository.findByIdAndOrganisationId(request.getId(), organisationId).isPresent()) {
-            throw new ApiException(HttpStatus.CONFLICT, "A route with this id already exists");
+            LocalDateTime now = LocalDateTime.now();
+
+            ApiRoute route = new ApiRoute();
+            route.setOrganisation(organisation);
+            route.setName(request.getName());
+            route.setPathPattern(request.getPathPattern());
+            route.setTargetBaseUrl(request.getTargetBaseUrl());
+            route.setPathPrefix(request.getPathPrefix());
+            route.setRequestsPerMinute(request.getRequestsPerMinute());
+            if (request.getTimeout() != null) {
+                route.setTimeout(request.getTimeout());
+            }
+            if (request.getIdempotent() != null) {
+                route.setIdempotent(request.getIdempotent());
+            }
+            route.setActive(request.isActive());
+            route.setVersionId(1L);
+            route.setAllowedMethods(new HashSet<>(request.getAllowedMethods()));
+            route.setCreatedAt(now);
+            route.setUpdatedAt(now);
+
+            replaceHeaderRules(route, request.getHeaderRules(), now);
+
+            ApiRoute saved = apiRouteRepository.save(route);
+            routeVersionService.saveVersion(saved, RouteChangeType.CREATED);
+
+            auditService.record(organisation, AuditAction.CREATE, AuditResourceType.ROUTE, String.valueOf(saved.getId()),
+                    startedAt, AuditResult.SUCCESS, "name=" + saved.getName() + ", versionId=" + saved.getVersionId());
+
+            return RouteResponse.from(saved);
+        } catch (RuntimeException e) {
+            auditService.recordFailure(organisation, AuditAction.CREATE, AuditResourceType.ROUTE, null,
+                    startedAt, e);
+            throw e;
         }
-
-        LocalDateTime now = LocalDateTime.now();
-
-        ApiRoute route = new ApiRoute();
-        route.setOrganisation(organisationRepository.getReferenceById(organisationId));
-        route.setName(request.getName());
-        route.setPathPattern(request.getPathPattern());
-        route.setTargetBaseUrl(request.getTargetBaseUrl());
-        route.setPathPrefix(request.getPathPrefix());
-        route.setRequestsPerMinute(request.getRequestsPerMinute());
-        if (request.getTimeout() != null) {
-            route.setTimeout(request.getTimeout());
-        }
-        if (request.getIdempotent() != null) {
-            route.setIdempotent(request.getIdempotent());
-        }
-        route.setActive(request.isActive());
-        route.setVersionId(1L);
-        route.setAllowedMethods(new HashSet<>(request.getAllowedMethods()));
-        route.setCreatedAt(now);
-        route.setUpdatedAt(now);
-
-        replaceHeaderRules(route, request.getHeaderRules(), now);
-
-        ApiRoute saved = apiRouteRepository.save(route);
-        routeVersionService.saveVersion(saved, RouteChangeType.CREATED);
-
-        return RouteResponse.from(saved);
     }
 
 
     @Transactional
     public RouteResponse update(Long id, RouteRequest request) {
-        Long organisationId = tenantContext.getOwnOrganisation();
-        ApiRoute route = getRoute(organisationId, id);
+        long startedAt = System.nanoTime();
+        Organisation organisation = null;
+        try {
+            Long organisationId = tenantContext.getOwnOrganisation();
+            organisation = organisationRepository.getReferenceById(organisationId);
+            ApiRoute route = getRoute(organisationId, id);
 
-        if (request.getId() != null && !request.getId().equals(id)) {
-            throw badRequest("The id in the body does not match the id in the path");
+            if (request.getId() != null && !request.getId().equals(id)) {
+                throw badRequest("The id in the body does not match the id in the path");
+            }
+            validate(request, organisationId, id);
+
+            boolean wasActive = route.isActive();
+            LocalDateTime now = LocalDateTime.now();
+            route.setName(request.getName());
+            route.setPathPattern(request.getPathPattern());
+            route.setTargetBaseUrl(request.getTargetBaseUrl());
+            route.setPathPrefix(request.getPathPrefix());
+            route.setRequestsPerMinute(request.getRequestsPerMinute());
+            route.setTimeout(request.getTimeout() != null ? request.getTimeout() : DEFAULT_TIMEOUT_MS);
+            route.setIdempotent(Boolean.TRUE.equals(request.getIdempotent()));
+            route.setActive(request.isActive());
+            route.getAllowedMethods().clear();
+            route.getAllowedMethods().addAll(request.getAllowedMethods());
+            replaceHeaderRules(route, request.getHeaderRules(), now);
+            touch(route, now);
+            RouteChangeType changeType = RouteVersionService.changeTypeForUpdate(wasActive, route.isActive());
+            routeVersionService.saveVersion(route, changeType);
+
+            auditService.record(organisation, auditActionFor(changeType), AuditResourceType.ROUTE, String.valueOf(id),
+                    startedAt, AuditResult.SUCCESS, "name=" + route.getName() + ", versionId=" + route.getVersionId());
+
+            return RouteResponse.from(route);
+        } catch (RuntimeException e) {
+            auditService.recordFailure(organisation, AuditAction.UPDATE, AuditResourceType.ROUTE, String.valueOf(id),
+                    startedAt, e);
+            throw e;
         }
-        validate(request, organisationId, id);
-
-        boolean wasActive = route.isActive();
-        LocalDateTime now = LocalDateTime.now();
-        route.setName(request.getName());
-        route.setPathPattern(request.getPathPattern());
-        route.setTargetBaseUrl(request.getTargetBaseUrl());
-        route.setPathPrefix(request.getPathPrefix());
-        route.setRequestsPerMinute(request.getRequestsPerMinute());
-        route.setTimeout(request.getTimeout() != null ? request.getTimeout() : DEFAULT_TIMEOUT_MS);
-        route.setIdempotent(Boolean.TRUE.equals(request.getIdempotent()));
-        route.setActive(request.isActive());
-        route.getAllowedMethods().clear();
-        route.getAllowedMethods().addAll(request.getAllowedMethods());
-        replaceHeaderRules(route, request.getHeaderRules(), now);
-        touch(route, now);
-        routeVersionService.saveVersion(route,
-                RouteVersionService.changeTypeForUpdate(wasActive, route.isActive()));
-
-        return RouteResponse.from(route);
     }
 
     /** Partial update: only the fields that are present change, and only those are validated. */
     @Transactional
     public RouteResponse patch(Long id, RoutePatchRequest request) {
-        Long organisationId = tenantContext.getOwnOrganisation();
-        ApiRoute route = getRoute(organisationId, id);
-        boolean wasActive = route.isActive();
+        long startedAt = System.nanoTime();
+        Organisation organisation = null;
+        try {
+            Long organisationId = tenantContext.getOwnOrganisation();
+            organisation = organisationRepository.getReferenceById(organisationId);
+            ApiRoute route = getRoute(organisationId, id);
+            boolean wasActive = route.isActive();
 
-        if (request.getName() != null) {
-            checkNameUnique(organisationId, request.getName(), id);
-            route.setName(request.getName());
-        }
-        if (request.getPathPattern() != null) {
-            validatePathPattern(request.getPathPattern(), route.getOrganisation().getSlug());
-            checkPathUnique(organisationId, request.getPathPattern(), id);
-            route.setPathPattern(request.getPathPattern());
-        }
-        if (request.getTargetBaseUrl() != null) {
-            validateTargetBaseUrl(request.getTargetBaseUrl());
-            route.setTargetBaseUrl(request.getTargetBaseUrl());
-        }
-        if (request.getPathPrefix() != null) {
-            validatePath("pathPrefix", request.getPathPrefix());
-            route.setPathPrefix(request.getPathPrefix());
-        }
-        if (request.getTimeout() != null) {
-            route.setTimeout(request.getTimeout());
-        }
-        if (request.getRequestsPerMinute() != null) {
-            route.setRequestsPerMinute(request.getRequestsPerMinute());
-        }
-        if (request.getIdempotent() != null) {
-            route.setIdempotent(request.getIdempotent());
-        }
-        if (request.getActive() != null) {
-            route.setActive(request.getActive());
-        }
-        touch(route, LocalDateTime.now());
-        routeVersionService.saveVersion(route,
-                RouteVersionService.changeTypeForUpdate(wasActive, route.isActive()));
+            if (request.getName() != null) {
+                checkNameUnique(organisationId, request.getName(), id);
+                route.setName(request.getName());
+            }
+            if (request.getPathPattern() != null) {
+                validatePathPattern(request.getPathPattern(), route.getOrganisation().getSlug());
+                checkPathUnique(organisationId, request.getPathPattern(), id);
+                route.setPathPattern(request.getPathPattern());
+            }
+            if (request.getTargetBaseUrl() != null) {
+                validateTargetBaseUrl(request.getTargetBaseUrl());
+                route.setTargetBaseUrl(request.getTargetBaseUrl());
+            }
+            if (request.getPathPrefix() != null) {
+                validatePath("pathPrefix", request.getPathPrefix());
+                route.setPathPrefix(request.getPathPrefix());
+            }
+            if (request.getTimeout() != null) {
+                route.setTimeout(request.getTimeout());
+            }
+            if (request.getRequestsPerMinute() != null) {
+                route.setRequestsPerMinute(request.getRequestsPerMinute());
+            }
+            if (request.getIdempotent() != null) {
+                route.setIdempotent(request.getIdempotent());
+            }
+            if (request.getActive() != null) {
+                route.setActive(request.getActive());
+            }
+            touch(route, LocalDateTime.now());
+            RouteChangeType changeType = RouteVersionService.changeTypeForUpdate(wasActive, route.isActive());
+            routeVersionService.saveVersion(route, changeType);
 
-        return RouteResponse.from(route);
+            auditService.record(organisation, auditActionFor(changeType), AuditResourceType.ROUTE, String.valueOf(id),
+                    startedAt, AuditResult.SUCCESS, "name=" + route.getName() + ", versionId=" + route.getVersionId());
+
+            return RouteResponse.from(route);
+        } catch (RuntimeException e) {
+            auditService.recordFailure(organisation, AuditAction.UPDATE, AuditResourceType.ROUTE, String.valueOf(id),
+                    startedAt, e);
+            throw e;
+        }
     }
 
     /** Hard delete: the allowed methods and header rules are removed with the route. */
     @Transactional
     public void delete(Long id) {
-        ApiRoute route = getRoute(tenantContext.getOwnOrganisation(), id);
+        long startedAt = System.nanoTime();
+        Organisation organisation = null;
+        try {
+            Long organisationId = tenantContext.getOwnOrganisation();
+            organisation = organisationRepository.getReferenceById(organisationId);
+            ApiRoute route = getRoute(organisationId, id);
 
-        // The deletion is a version too, recorded before the route goes away.
-        touch(route, LocalDateTime.now());
-        routeVersionService.saveVersion(route, RouteChangeType.DELETED);
-        apiRouteRepository.delete(route);
+            // The deletion is a version too, recorded before the route goes away.
+            touch(route, LocalDateTime.now());
+            routeVersionService.saveVersion(route, RouteChangeType.DELETED);
+            apiRouteRepository.delete(route);
+
+            auditService.record(organisation, AuditAction.DELETE, AuditResourceType.ROUTE, String.valueOf(id),
+                    startedAt, AuditResult.SUCCESS, "name=" + route.getName() + ", versionId=" + route.getVersionId());
+        } catch (RuntimeException e) {
+            auditService.recordFailure(organisation, AuditAction.DELETE, AuditResourceType.ROUTE, String.valueOf(id),
+                    startedAt, e);
+            throw e;
+        }
+    }
+
+    private static AuditAction auditActionFor(RouteChangeType changeType) {
+        return switch (changeType) {
+            case CREATED -> AuditAction.CREATE;
+            case UPDATED -> AuditAction.UPDATE;
+            case ACTIVATED -> AuditAction.ACTIVATE;
+            case DEACTIVATED -> AuditAction.DEACTIVATE;
+            case DELETED -> AuditAction.DELETE;
+        };
     }
 
     private static final int DEFAULT_TIMEOUT_MS = 30000;
