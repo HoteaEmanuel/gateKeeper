@@ -7,6 +7,8 @@ import in.hotea.gatekeeper.management.dto.responseDTO.RouteResponse;
 import in.hotea.gatekeeper.management.entity.ApiRoute;
 import in.hotea.gatekeeper.management.entity.HeaderAction;
 import in.hotea.gatekeeper.management.entity.Organisation;
+import in.hotea.gatekeeper.management.entity.OrganisationStatus;
+import in.hotea.gatekeeper.management.entity.RouteChangeType;
 import in.hotea.gatekeeper.management.entity.RouteHeaderRule;
 import in.hotea.gatekeeper.management.exception.ApiException;
 import in.hotea.gatekeeper.management.repository.ApiRouteRepository;
@@ -38,6 +40,7 @@ public class RouteService {
     private final ApiRouteRepository apiRouteRepository;
     private final OrganisationRepository organisationRepository;
     private final TenantContext tenantContext;
+    private final RouteVersionService routeVersionService;
     private final ObjectMapper objectMapper;
 
     @Transactional(readOnly = true)
@@ -87,7 +90,10 @@ public class RouteService {
 
         replaceHeaderRules(route, request.getHeaderRules(), now);
 
-        return RouteResponse.from(apiRouteRepository.save(route));
+        ApiRoute saved = apiRouteRepository.save(route);
+        routeVersionService.saveVersion(saved, RouteChangeType.CREATED);
+
+        return RouteResponse.from(saved);
     }
 
 
@@ -101,6 +107,7 @@ public class RouteService {
         }
         validate(request, organisationId, id);
 
+        boolean wasActive = route.isActive();
         LocalDateTime now = LocalDateTime.now();
         route.setName(request.getName());
         route.setPathPattern(request.getPathPattern());
@@ -114,6 +121,8 @@ public class RouteService {
         route.getAllowedMethods().addAll(request.getAllowedMethods());
         replaceHeaderRules(route, request.getHeaderRules(), now);
         touch(route, now);
+        routeVersionService.saveVersion(route,
+                RouteVersionService.changeTypeForUpdate(wasActive, route.isActive()));
 
         return RouteResponse.from(route);
     }
@@ -123,6 +132,7 @@ public class RouteService {
     public RouteResponse patch(Long id, RoutePatchRequest request) {
         Long organisationId = tenantContext.getOwnOrganisation();
         ApiRoute route = getRoute(organisationId, id);
+        boolean wasActive = route.isActive();
 
         if (request.getName() != null) {
             checkNameUnique(organisationId, request.getName(), id);
@@ -154,6 +164,8 @@ public class RouteService {
             route.setActive(request.getActive());
         }
         touch(route, LocalDateTime.now());
+        routeVersionService.saveVersion(route,
+                RouteVersionService.changeTypeForUpdate(wasActive, route.isActive()));
 
         return RouteResponse.from(route);
     }
@@ -161,7 +173,12 @@ public class RouteService {
     /** Hard delete: the allowed methods and header rules are removed with the route. */
     @Transactional
     public void delete(Long id) {
-        apiRouteRepository.delete(getRoute(tenantContext.getOwnOrganisation(), id));
+        ApiRoute route = getRoute(tenantContext.getOwnOrganisation(), id);
+
+        // The deletion is a version too, recorded before the route goes away.
+        touch(route, LocalDateTime.now());
+        routeVersionService.saveVersion(route, RouteChangeType.DELETED);
+        apiRouteRepository.delete(route);
     }
 
     private static final int DEFAULT_TIMEOUT_MS = 30000;
@@ -361,6 +378,19 @@ public class RouteService {
 
     private ApiException badRequest(String message) {
         return new ApiException(HttpStatus.BAD_REQUEST, message);
+    }
+
+
+
+    /*  GATEWAY  PART */
+
+
+    @Transactional(readOnly = true)
+    public List<RouteResponse> findAllActiveForGateway() {
+        return apiRouteRepository
+                .findAllByActiveTrueAndOrganisationStatusAndOrganisationDeletedAtIsNullOrderById(
+                        OrganisationStatus.ACTIVE)
+                .stream().map(RouteResponse::from).toList();
     }
 
 }

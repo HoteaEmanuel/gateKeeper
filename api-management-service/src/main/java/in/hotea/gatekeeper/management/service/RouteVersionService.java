@@ -1,0 +1,85 @@
+package in.hotea.gatekeeper.management.service;
+
+import in.hotea.gatekeeper.management.entity.ApiRoute;
+import in.hotea.gatekeeper.management.entity.RouteChangeType;
+import in.hotea.gatekeeper.management.entity.RouteConfigurationVersion;
+import in.hotea.gatekeeper.management.entity.RouteHeaderRule;
+import in.hotea.gatekeeper.management.repository.RouteConfigurationVersionRepository;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.ObjectMapper;
+
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/** Records the history of route configurations. */
+@Service
+@RequiredArgsConstructor
+public class RouteVersionService {
+
+    private final RouteConfigurationVersionRepository versionRepository;
+    private final ObjectMapper objectMapper;
+
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void saveVersion(ApiRoute route, RouteChangeType changeType) {
+        if (route.getVersionId() == null) {
+            throw new IllegalStateException("Route " + route.getId() + " has no versionId to record");
+        }
+
+        RouteConfigurationVersion version = new RouteConfigurationVersion();
+        version.setOrganisationId(route.getOrganisation().getId());
+        version.setRouteId(route.getId());
+        version.setVersionNumber(route.getVersionId());
+        version.setChangeType(changeType);
+        version.setConfigurationSnapshot(toSnapshot(route));
+        version.setCreatedAt(LocalDateTime.now());
+        versionRepository.save(version);
+    }
+
+    /** An update that flips the active flag is recorded as an activation or deactivation. */
+    public static RouteChangeType changeTypeForUpdate(boolean wasActive, boolean isActive) {
+        if (!wasActive && isActive) {
+            return RouteChangeType.ACTIVATED;
+        }
+        if (wasActive && !isActive) {
+            return RouteChangeType.DEACTIVATED;
+        }
+        return RouteChangeType.UPDATED;
+    }
+
+
+    private String toSnapshot(ApiRoute route) {
+        Map<String, Object> snapshot = new LinkedHashMap<>();
+        snapshot.put("id", route.getId());
+        snapshot.put("organisationId", route.getOrganisation().getId());
+        snapshot.put("name", route.getName());
+        snapshot.put("pathPattern", route.getPathPattern());
+        snapshot.put("targetBaseUrl", route.getTargetBaseUrl());
+        snapshot.put("pathPrefix", route.getPathPrefix());
+        snapshot.put("timeout", route.getTimeout());
+        snapshot.put("requestsPerMinute", route.getRequestsPerMinute());
+        snapshot.put("idempotent", route.isIdempotent());
+        snapshot.put("active", route.isActive());
+        snapshot.put("versionId", route.getVersionId());
+        snapshot.put("allowedMethods", route.getAllowedMethods().stream().sorted().toList());
+
+        List<Map<String, Object>> rules = new ArrayList<>();
+        for (RouteHeaderRule rule : route.getHeaderRules()) {
+            Map<String, Object> r = new LinkedHashMap<>();
+            r.put("direction", rule.getDirection());
+            r.put("action", rule.getAction());
+            r.put("headerName", rule.getHeaderName());
+            r.put("headerValue", rule.getHeaderValue());
+            rules.add(r);
+        }
+        snapshot.put("headerRules", rules);
+
+        return objectMapper.writeValueAsString(snapshot);
+    }
+}
