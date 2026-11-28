@@ -28,7 +28,9 @@ public class RoutePatchRequest {
     @Size(max = 255)
     private String pathPrefix;
 
-    private boolean active;
+    /** Null leaves the flag unchanged. */
+    private Boolean active;
+
     /** Milliseconds. */
     @Positive
     private Integer timeout;

@@ -1,9 +1,13 @@
 package in.hotea.gatekeeper.management.service;
 
+import in.hotea.gatekeeper.management.dto.requestDTO.HeaderRuleRequest;
 import in.hotea.gatekeeper.management.dto.requestDTO.RoutePatchRequest;
 import in.hotea.gatekeeper.management.dto.requestDTO.RouteRequest;
 import in.hotea.gatekeeper.management.dto.responseDTO.RouteResponse;
+import in.hotea.gatekeeper.management.entity.ApiRoute;
+import in.hotea.gatekeeper.management.entity.HeaderAction;
 import in.hotea.gatekeeper.management.entity.Organisation;
+import in.hotea.gatekeeper.management.entity.RouteHeaderRule;
 import in.hotea.gatekeeper.management.exception.ApiException;
 import in.hotea.gatekeeper.management.repository.ApiRouteRepository;
 import in.hotea.gatekeeper.management.repository.OrganisationRepository;
@@ -15,7 +19,12 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Locale;
 import java.util.Set;
 import java.util.TreeSet;
@@ -31,14 +40,15 @@ public class RouteService {
     private final TenantContext tenantContext;
     private final ObjectMapper objectMapper;
 
-    @Transactional
+    @Transactional(readOnly = true)
     public List<RouteResponse> getAll() {
-        throw notImplemented();
+        Long organisationId = tenantContext.getOwnOrganisation();
+        return apiRouteRepository.findAllByOrganisationId(organisationId).stream().map(RouteResponse::from).toList();
     }
 
-    @Transactional
+    @Transactional(readOnly = true)
     public RouteResponse findById(Long id) {
-        throw notImplemented();
+        return RouteResponse.from(getRoute(tenantContext.getOwnOrganisation(), id));
     }
 
 
@@ -53,21 +63,134 @@ public class RouteService {
                 && apiRouteRepository.findByIdAndOrganisationId(request.getId(), organisationId).isPresent()) {
             throw new ApiException(HttpStatus.CONFLICT, "A route with this id already exists");
         }
-        throw notImplemented();
+
+        LocalDateTime now = LocalDateTime.now();
+
+        ApiRoute route = new ApiRoute();
+        route.setOrganisation(organisationRepository.getReferenceById(organisationId));
+        route.setName(request.getName());
+        route.setPathPattern(request.getPathPattern());
+        route.setTargetBaseUrl(request.getTargetBaseUrl());
+        route.setPathPrefix(request.getPathPrefix());
+        route.setRequestsPerMinute(request.getRequestsPerMinute());
+        if (request.getTimeout() != null) {
+            route.setTimeout(request.getTimeout());
+        }
+        if (request.getIdempotent() != null) {
+            route.setIdempotent(request.getIdempotent());
+        }
+        route.setActive(request.isActive());
+        route.setVersionId(1L);
+        route.setAllowedMethods(new HashSet<>(request.getAllowedMethods()));
+        route.setCreatedAt(now);
+        route.setUpdatedAt(now);
+
+        replaceHeaderRules(route, request.getHeaderRules(), now);
+
+        return RouteResponse.from(apiRouteRepository.save(route));
     }
+
 
     @Transactional
     public RouteResponse update(Long id, RouteRequest request) {
-        throw notImplemented();
+        Long organisationId = tenantContext.getOwnOrganisation();
+        ApiRoute route = getRoute(organisationId, id);
+
+        if (request.getId() != null && !request.getId().equals(id)) {
+            throw badRequest("The id in the body does not match the id in the path");
+        }
+        validate(request, organisationId, id);
+
+        LocalDateTime now = LocalDateTime.now();
+        route.setName(request.getName());
+        route.setPathPattern(request.getPathPattern());
+        route.setTargetBaseUrl(request.getTargetBaseUrl());
+        route.setPathPrefix(request.getPathPrefix());
+        route.setRequestsPerMinute(request.getRequestsPerMinute());
+        route.setTimeout(request.getTimeout() != null ? request.getTimeout() : DEFAULT_TIMEOUT_MS);
+        route.setIdempotent(Boolean.TRUE.equals(request.getIdempotent()));
+        route.setActive(request.isActive());
+        route.getAllowedMethods().clear();
+        route.getAllowedMethods().addAll(request.getAllowedMethods());
+        replaceHeaderRules(route, request.getHeaderRules(), now);
+        touch(route, now);
+
+        return RouteResponse.from(route);
     }
 
+    /** Partial update: only the fields that are present change, and only those are validated. */
     @Transactional
     public RouteResponse patch(Long id, RoutePatchRequest request) {
-        throw notImplemented();
+        Long organisationId = tenantContext.getOwnOrganisation();
+        ApiRoute route = getRoute(organisationId, id);
+
+        if (request.getName() != null) {
+            checkNameUnique(organisationId, request.getName(), id);
+            route.setName(request.getName());
+        }
+        if (request.getPathPattern() != null) {
+            validatePathPattern(request.getPathPattern(), route.getOrganisation().getSlug());
+            checkPathUnique(organisationId, request.getPathPattern(), id);
+            route.setPathPattern(request.getPathPattern());
+        }
+        if (request.getTargetBaseUrl() != null) {
+            validateTargetBaseUrl(request.getTargetBaseUrl());
+            route.setTargetBaseUrl(request.getTargetBaseUrl());
+        }
+        if (request.getPathPrefix() != null) {
+            validatePath("pathPrefix", request.getPathPrefix());
+            route.setPathPrefix(request.getPathPrefix());
+        }
+        if (request.getTimeout() != null) {
+            route.setTimeout(request.getTimeout());
+        }
+        if (request.getRequestsPerMinute() != null) {
+            route.setRequestsPerMinute(request.getRequestsPerMinute());
+        }
+        if (request.getIdempotent() != null) {
+            route.setIdempotent(request.getIdempotent());
+        }
+        if (request.getActive() != null) {
+            route.setActive(request.getActive());
+        }
+        touch(route, LocalDateTime.now());
+
+        return RouteResponse.from(route);
     }
 
+    /** Hard delete: the allowed methods and header rules are removed with the route. */
+    @Transactional
     public void delete(Long id) {
-        throw notImplemented();
+        apiRouteRepository.delete(getRoute(tenantContext.getOwnOrganisation(), id));
+    }
+
+    private static final int DEFAULT_TIMEOUT_MS = 30000;
+
+    /** A route that belongs to another organisation is reported as not found. */
+    private ApiRoute getRoute(Long organisationId, Long id) {
+        return apiRouteRepository.findByIdAndOrganisationId(id, organisationId)
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Route not found"));
+    }
+
+
+    private void touch(ApiRoute route, LocalDateTime now) {
+        route.setUpdatedAt(now);
+        route.setVersionId(route.getVersionId() == null ? 1L : route.getVersionId() + 1);
+    }
+
+    private void replaceHeaderRules(ApiRoute route, List<HeaderRuleRequest> rules, LocalDateTime now) {
+        route.getHeaderRules().clear();
+        for (HeaderRuleRequest ruleRequest : rules) {
+            RouteHeaderRule rule = new RouteHeaderRule();
+            rule.setRoute(route);
+            rule.setDirection(ruleRequest.getDirection());
+            rule.setAction(ruleRequest.getAction());
+            rule.setHeaderName(ruleRequest.getHeaderName().trim());
+            rule.setHeaderValue(ruleRequest.getAction() == HeaderAction.REMOVE ? null : ruleRequest.getHeaderValue());
+            rule.setCreatedAt(now);
+            rule.setUpdatedAt(now);
+            route.getHeaderRules().add(rule);
+        }
     }
 
     /** For create: the name and path pattern must not be used by another route in the organisation. */
@@ -83,23 +206,30 @@ public class RouteService {
         validatePathPattern(request.getPathPattern(), organisation.getSlug());
         validateTargetBaseUrl(request.getTargetBaseUrl());
         validateAllowedMethods(request.getAllowedMethods());
+        validateHeaderRules(request.getHeaderRules());
         if (request.getPathPrefix() != null && !request.getPathPrefix().isBlank()) {
             validatePath("pathPrefix", request.getPathPrefix());
         }
 
-        boolean nameTaken = currentId == null
-                ? apiRouteRepository.existsByOrganisationIdAndNameIgnoreCase(organisationId, request.getName())
-                : apiRouteRepository.existsByOrganisationIdAndNameIgnoreCaseAndIdNot(organisationId,
-                        request.getName(), currentId);
-        if (nameTaken) {
+        checkNameUnique(organisationId, request.getName(), currentId);
+        checkPathUnique(organisationId, request.getPathPattern(), currentId);
+    }
+
+    private void checkNameUnique(Long organisationId, String name, Long currentId) {
+        boolean taken = currentId == null
+                ? apiRouteRepository.existsByOrganisationIdAndNameIgnoreCase(organisationId, name)
+                : apiRouteRepository.existsByOrganisationIdAndNameIgnoreCaseAndIdNot(organisationId, name, currentId);
+        if (taken) {
             throw new ApiException(HttpStatus.CONFLICT, "A route with this name already exists");
         }
+    }
 
-        boolean pathTaken = currentId == null
-                ? apiRouteRepository.existsByOrganisationIdAndPathPattern(organisationId, request.getPathPattern())
-                : apiRouteRepository.existsByOrganisationIdAndPathPatternAndIdNot(organisationId,
-                        request.getPathPattern(), currentId);
-        if (pathTaken) {
+    private void checkPathUnique(Long organisationId, String pathPattern, Long currentId) {
+        boolean taken = currentId == null
+                ? apiRouteRepository.existsByOrganisationIdAndPathPattern(organisationId, pathPattern)
+                : apiRouteRepository.existsByOrganisationIdAndPathPatternAndIdNot(organisationId, pathPattern,
+                        currentId);
+        if (taken) {
             throw new ApiException(HttpStatus.CONFLICT, "A route with this path pattern already exists");
         }
     }
@@ -128,6 +258,63 @@ public class RouteService {
                         ? " (methods must be uppercase)" : "";
                 throw badRequest("Unsupported method '" + method + "'" + hint
                         + ". Allowed methods: " + String.join(", ", new TreeSet<>(SUPPORTED_METHODS)));
+            }
+        }
+    }
+
+    private static final int MAX_HEADER_RULES = 50;
+
+    /** RFC 7230 token: the characters allowed in a header field name. */
+    private static final Pattern HEADER_NAME = Pattern.compile("^[!#$%&'*+.^_`|~0-9A-Za-z-]+$");
+
+    /** Control characters (CR, LF, NUL ...) would allow header injection; tab is allowed. */
+    private static final Pattern HEADER_VALUE_FORBIDDEN = Pattern.compile("[\\x00-\\x08\\x0A-\\x1F\\x7F]");
+
+    /** Headers the proxy itself owns; rewriting them breaks framing or routing. */
+    private static final Set<String> PROTECTED_HEADERS = Set.of("host", "content-length", "transfer-encoding",
+            "connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer", "upgrade");
+
+    private void validateHeaderRules(List<HeaderRuleRequest> rules) {
+        if (rules == null || rules.isEmpty()) {
+            return;
+        }
+        if (rules.size() > MAX_HEADER_RULES) {
+            throw badRequest("A route can have at most " + MAX_HEADER_RULES + " header rules");
+        }
+
+        Map<String, List<HeaderAction>> actionsByHeader = new HashMap<>();
+        for (HeaderRuleRequest rule : rules) {
+            String name = rule.getHeaderName().trim();
+            if (!HEADER_NAME.matcher(name).matches()) {
+                throw badRequest("Invalid header name '" + name + "'");
+            }
+            if (PROTECTED_HEADERS.contains(name.toLowerCase(Locale.ROOT))) {
+                throw badRequest("Header '" + name + "' is managed by the gateway and cannot have a rule");
+            }
+
+            String value = rule.getHeaderValue();
+            if (rule.getAction() == HeaderAction.REMOVE) {
+                if (value != null && !value.isBlank()) {
+                    throw badRequest("A REMOVE rule for '" + name + "' must not have a value");
+                }
+            } else {
+                if (value == null || value.isBlank()) {
+                    throw badRequest("A " + rule.getAction() + " rule for '" + name + "' requires a value");
+                }
+                if (HEADER_VALUE_FORBIDDEN.matcher(value).find()) {
+                    throw badRequest("The value of header '" + name + "' contains invalid control characters");
+                }
+            }
+
+            String key = rule.getDirection() + ":" + name.toLowerCase(Locale.ROOT);
+            actionsByHeader.computeIfAbsent(key, k -> new ArrayList<>()).add(rule.getAction());
+        }
+
+        // Several ADD rules for one header are fine (multi-value); anything else repeated is contradictory.
+        for (Map.Entry<String, List<HeaderAction>> entry : actionsByHeader.entrySet()) {
+            List<HeaderAction> actions = entry.getValue();
+            if (actions.size() > 1 && actions.stream().anyMatch(a -> a != HeaderAction.ADD)) {
+                throw badRequest("Conflicting header rules for " + entry.getKey().replace(":", " header '") + "'");
             }
         }
     }
@@ -176,7 +363,4 @@ public class RouteService {
         return new ApiException(HttpStatus.BAD_REQUEST, message);
     }
 
-    private ApiException notImplemented() {
-        return new ApiException(HttpStatus.NOT_IMPLEMENTED, "Not implemented yet");
-    }
 }
