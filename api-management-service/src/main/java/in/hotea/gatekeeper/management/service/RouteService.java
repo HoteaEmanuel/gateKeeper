@@ -140,7 +140,7 @@ public class RouteService {
                     startedAt, AuditResult.SUCCESS, "name=" + saved.getName() + ", versionId=" + saved.getVersionId());
 
 
-            gatewayConfigurationEventService.publish("CREATED", organisationId, String.valueOf(route.getId()),
+            gatewayConfigurationEventService.publish("CREATED", organisationId, route.getId(),
                     route.getVersionId());
             return RouteResponse.from(saved);
         } catch (RuntimeException e) {
@@ -174,7 +174,7 @@ public class RouteService {
 
             auditService.record(organisation, auditActionFor(changeType), AuditResourceType.ROUTE, String.valueOf(id),
                     startedAt, AuditResult.SUCCESS, "name=" + route.getName() + ", versionId=" + route.getVersionId());
-            gatewayConfigurationEventService.publish("UPDATED", organisationId, String.valueOf(route.getId()),
+            gatewayConfigurationEventService.publish("UPDATED", organisationId, route.getId(),
                     route.getVersionId());
             return RouteResponse.from(route);
         } catch (RuntimeException e) {
@@ -233,7 +233,7 @@ public class RouteService {
             auditService.record(organisation, auditActionFor(changeType), AuditResourceType.ROUTE, String.valueOf(id),
                     startedAt, AuditResult.SUCCESS, "name=" + route.getName() + ", versionId=" + route.getVersionId());
 
-            gatewayConfigurationEventService.publish("UPDATED", organisationId, String.valueOf(route.getId()),
+            gatewayConfigurationEventService.publish("UPDATED", organisationId, route.getId(),
                     route.getVersionId());
             return RouteResponse.from(route);
         } catch (RuntimeException e) {
@@ -263,7 +263,7 @@ public class RouteService {
             auditService.record(organisation, AuditAction.DELETE, AuditResourceType.ROUTE, String.valueOf(id),
                     startedAt, AuditResult.SUCCESS, "name=" + route.getName() + ", versionId=" + route.getVersionId());
 
-            gatewayConfigurationEventService.publish("DELETED", organisationId, String.valueOf(route.getId()),
+            gatewayConfigurationEventService.publish("DELETED", organisationId, route.getId(),
                     route.getVersionId());
         } catch (RuntimeException e) {
             auditService.recordFailure(organisation, AuditAction.DELETE, AuditResourceType.ROUTE, String.valueOf(id),
@@ -490,7 +490,7 @@ public class RouteService {
                             + ", now " + route.getVersionId() + ")");
 
 
-            gatewayConfigurationEventService.publish("ROLLBACK", organisationId, String.valueOf(route.getId()), route.getVersionId());
+            gatewayConfigurationEventService.publish("ROLLBACK", organisationId, route.getId(), route.getVersionId());
             return RouteResponse.from(route);
         } catch (RuntimeException e) {
             auditService.recordFailure(organisation, AuditAction.ROLLBACK, AuditResourceType.ROUTE,

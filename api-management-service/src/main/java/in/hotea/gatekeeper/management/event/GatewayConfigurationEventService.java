@@ -14,12 +14,14 @@ public class GatewayConfigurationEventService {
     private final ApplicationEventPublisher eventPublisher;
 
 
-    public void publish(String changeType, Long organisationId, String routeId, Long configurationVersion) {
+    /** A null routeId means the change concerns the whole organisation, not a single route. */
+    public void publish(String changeType, Long organisationId, Long routeId, Long configurationVersion) {
         eventPublisher.publishEvent(
                 new GatewayConfigurationChangeEvent(UUID.randomUUID().toString(), organisationId,
                         "GATEWAY_CONFIGURATION_CHANGE_EVENT",
                         changeType,
                         routeId,
+                        routeId == null ? "ORGANISATION" : "ROUTE",
                         configurationVersion,
                         LocalDateTime.now()));
     }

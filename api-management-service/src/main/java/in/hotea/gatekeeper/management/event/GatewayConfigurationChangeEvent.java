@@ -13,6 +13,7 @@ public class GatewayConfigurationChangeEvent {
     private Long organisationId;
     private String eventType;
     private String changeType;
+    private Long routeId;
     private String routeType;
     private Long configurationVersion;
     private LocalDateTime occurredAt;
