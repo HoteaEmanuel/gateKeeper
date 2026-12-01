@@ -15,6 +15,7 @@ import java.util.List;
 public class GatewayConfigurationLoader implements ApplicationRunner {
 
     private final ManagementApiClient managementApiClient;
+    private final RouteRegistry routeRegistry;
 
     @Override
     public void run(ApplicationArguments args) throws Exception {
@@ -22,10 +23,8 @@ public class GatewayConfigurationLoader implements ApplicationRunner {
     }
 
     public void refresh() {
-        List<GatewayRoute> routes = managementApiClient.fetchActiveRoutes();
-        if (routes == null) return;
-        System.out.println();
-        routes.forEach(System.out::println);
+
+        routeRegistry.replaceAll(managementApiClient.fetchActiveRoutes());
 
     }
 }
